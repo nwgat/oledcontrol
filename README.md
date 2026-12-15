@@ -41,11 +41,31 @@ go build -o oledcontrol ./cmd/oledcontrol
 ./oledcontrol
 ```
 
+### Build for Windows
+
+Because `gogpu/ui` is pure Go with zero CGO, no C compiler or MinGW is required.
+
+**On Windows (PowerShell / CMD):**
+
+```powershell
+go mod tidy
+go build -ldflags="-H windowsgui" -o oledcontrol.exe ./cmd/oledcontrol
+.\oledcontrol.exe
+```
+
+(`-H windowsgui` hides the background console window when launching the GUI. Omit it if you want to see console logs.)
+
+**Cross-compile for Windows from Linux / macOS:**
+
+```bash
+GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui" -o oledcontrol.exe ./cmd/oledcontrol
+```
+
 ## First-Time Pairing
 
 1. Enter your LG OLED C2's local IP address (e.g. `192.168.1.50`) and click **Connect**.
 2. Accept the pairing prompt shown on your TV screen using the remote.
-3. The pairing `client-key` is saved automatically in your user config directory (`~/.config/oledcontrol/config.json`), so subsequent launches reconnect without prompting.
+3. The pairing `client-key` is saved automatically in your user config directory (`~/.config/oledcontrol/config.json` on Linux, `%AppData%\oledcontrol\config.json` on Windows), so subsequent launches reconnect without prompting.
 
 ## Tests
 
