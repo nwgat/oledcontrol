@@ -331,6 +331,47 @@ func (c *Client) SetPictureMode(ctx context.Context, mode string) error {
 	})
 }
 
+// DynamicRangeForPictureMode infers the LG webOS dynamic range dimension
+// ("sdr", "hdr", or "dolbyHdr") for a given pictureMode value.
+func DynamicRangeForPictureMode(mode string) string {
+	lower := strings.ToLower(strings.TrimSpace(mode))
+	switch {
+	case strings.HasPrefix(lower, "dolby"):
+		return "dolbyHdr"
+	case strings.HasPrefix(lower, "hdr"):
+		return "hdr"
+	default:
+		return "sdr"
+	}
+}
+
+// SetPictureModeForInput sets the picture mode for a specific webOS input
+// dimension (such as "default", "hdmi1", "hdmi1_pc", "hdmi2", etc.) via the
+// Luna settings service.
+func (c *Client) SetPictureModeForInput(ctx context.Context, mode, tvInput string) error {
+	if strings.TrimSpace(mode) == "" {
+		return fmt.Errorf("picture mode is required")
+	}
+	if strings.TrimSpace(tvInput) == "" {
+		tvInput = "default"
+	}
+	dr := DynamicRangeForPictureMode(mode)
+	payload := map[string]any{
+		"category": fmt.Sprintf("picture$%s.x.2d.%s", tvInput, dr),
+		"settings": map[string]any{
+			"pictureMode": mode,
+		},
+	}
+	return c.LunaRequest(ctx, "com.webos.settingsservice/setSystemSettings", payload)
+}
+
+// SetPictureModeAsDefault sets mode as the TV's default picture mode for its
+// dynamic range (SDR, HDR, or Dolby Vision) using the webOS "default" input
+// dimension.
+func (c *Client) SetPictureModeAsDefault(ctx context.Context, mode string) error {
+	return c.SetPictureModeForInput(ctx, mode, "default")
+}
+
 // SetBrightnessSettings applies all Brightness advanced picture options.
 func (c *Client) SetBrightnessSettings(ctx context.Context, ps PictureSettings) error {
 	return c.setSystemSettingsCategory(ctx, "picture", map[string]any{
