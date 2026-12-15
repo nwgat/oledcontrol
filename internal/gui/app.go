@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/gogpu/ui/widget"
 
 	"github.com/nwgat/oledcontrol/internal/config"
+	"github.com/nwgat/oledcontrol/internal/profile"
 	"github.com/nwgat/oledcontrol/internal/webos"
 )
 
@@ -206,6 +208,18 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 				button.PainterOpt(btnPainter),
 				button.DisabledSignal(c.disconnectedSig),
 				button.OnClick(c.onProbeAll),
+			),
+			button.New(
+				button.Text("Export"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onExportProfile),
+			),
+			button.New(
+				button.Text("Import"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onImportProfile),
 			),
 			checkbox.New(
 				checkbox.LabelOpt("Read-Only"),
@@ -785,6 +799,183 @@ func (c *Controller) onApplyPCPreset() {
 			return
 		}
 		c.setStatus(fmt.Sprintf("Applied PC Monitor preset to HDMI %d.", port))
+		c.probeAllFromTV()
+	}()
+}
+
+func (c *Controller) onExportProfile() {
+	go func() {
+		path, ok, err := pickSaveProfilePath("oledcontrol-profile.json")
+		if err != nil {
+			c.setStatus("Export dialog failed: " + err.Error())
+			return
+		}
+		if !ok || path == "" {
+			return
+		}
+
+		// Capture the currently edited HDMI port into the snapshot before exporting.
+		port := c.selectedPort()
+		id := fmt.Sprintf("HDMI_%d", port)
+		idx := c.iconIdxSig.Get()
+		iconID := ""
+		if idx >= 0 && idx < len(webos.InputIconPresets) {
+			iconID = webos.InputIconPresets[idx].ID
+		}
+
+		c.mu.Lock()
+		inputsCopy := make(map[string]webos.ExternalInput, len(c.inputsByID)+1)
+		for k, v := range c.inputsByID {
+			inputsCopy[k] = v
+		}
+		curExt := inputsCopy[id]
+		curExt.ID = id
+		curExt.Port = port
+		if lbl := strings.TrimSpace(c.labelSig.Get()); lbl != "" {
+			curExt.Label = lbl
+		}
+		if iconID != "" {
+			curExt.Icon = iconID + ".png"
+		}
+		inputsCopy[id] = curExt
+
+		hdmiCopy := make(map[int]webos.HDMIInputSettings, len(c.hdmiSettings)+1)
+		for k, v := range c.hdmiSettings {
+			hdmiCopy[k] = v
+		}
+		hdmiCopy[port] = webos.HDMIInputSettings{
+			Port:                port,
+			UHDDeepColor:        c.deepColorSig.Get(),
+			HDMIPCMode:          c.pcModeSig.Get(),
+			GameOptimizer:       c.gameOptimizerSig.Get(),
+			InstantGameResponse: c.instantGameRespSig.Get(),
+			FreeSyncOLED:        c.freeSyncSig.Get(),
+		}
+		c.mu.Unlock()
+
+		p := profile.New(c.hostSig.Get(), port, inputsCopy, hdmiCopy, c.pic.snapshot())
+		if err := profile.Save(path, p); err != nil {
+			c.setStatus("Failed to export profile: " + err.Error())
+			return
+		}
+		c.setStatus(fmt.Sprintf("Exported settings profile to %s.", filepath.Base(path)))
+	}()
+}
+
+func (c *Controller) onImportProfile() {
+	go func() {
+		path, ok, err := pickOpenProfilePath()
+		if err != nil {
+			c.setStatus("Import dialog failed: " + err.Error())
+			return
+		}
+		if !ok || path == "" {
+			return
+		}
+
+		p, err := profile.Load(path)
+		if err != nil {
+			c.setStatus("Failed to import profile: " + err.Error())
+			return
+		}
+
+		c.mu.Lock()
+		for _, hp := range p.HDMIInputs {
+			if hp.Port < 1 || hp.Port > 4 {
+				continue
+			}
+			id := fmt.Sprintf("HDMI_%d", hp.Port)
+			ext := c.inputsByID[id]
+			ext.ID = id
+			ext.Port = hp.Port
+			if hp.Label != "" {
+				ext.Label = hp.Label
+			}
+			if hp.Icon != "" {
+				ext.Icon = strings.TrimSuffix(hp.Icon, ".png") + ".png"
+			}
+			c.inputsByID[id] = ext
+
+			c.hdmiSettings[hp.Port] = webos.HDMIInputSettings{
+				Port:                hp.Port,
+				UHDDeepColor:        hp.UHDDeepColor,
+				HDMIPCMode:          hp.HDMIPCMode,
+				GameOptimizer:       hp.GameOptimizer,
+				InstantGameResponse: hp.InstantGameResponse,
+				FreeSyncOLED:        hp.FreeSyncOLED,
+			}
+		}
+		active := c.activeInput
+		c.mu.Unlock()
+
+		for port := 1; port <= 4; port++ {
+			id := fmt.Sprintf("HDMI_%d", port)
+			label := fmt.Sprintf("HDMI %d", port)
+			c.mu.Lock()
+			ext, hasExt := c.inputsByID[id]
+			c.mu.Unlock()
+			if hasExt && ext.Label != "" && !strings.EqualFold(ext.Label, label) {
+				label = fmt.Sprintf("HDMI %d — %s", port, ext.Label)
+			}
+			if active == id {
+				label += " [Active]"
+			}
+			c.hdmiLabels[port-1].Set(label)
+		}
+
+		c.pic.applyFrom(p.Picture)
+		c.selectedPortSig.Set(p.SelectedHDMI)
+		c.syncSelectedPortUI(p.SelectedHDMI)
+
+		// If read-only or disconnected, load into UI without writing to the TV.
+		if c.isWriteLocked() {
+			c.setStatus(fmt.Sprintf("Imported %s into UI (Read-Only — uncheck Read-Only and click Apply to write to TV).", filepath.Base(path)))
+			return
+		}
+
+		// Connected & Edit mode unlocked: apply imported settings to the TV.
+		c.setStatus(fmt.Sprintf("Applying imported profile %s to TV...", filepath.Base(path)))
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		for _, hp := range p.HDMIInputs {
+			if hp.Port < 1 || hp.Port > 4 {
+				continue
+			}
+			id := fmt.Sprintf("HDMI_%d", hp.Port)
+			if hp.Icon != "" || hp.Label != "" {
+				icon := hp.Icon
+				if icon == "" {
+					icon = id
+				}
+				label := hp.Label
+				if label == "" {
+					label = fmt.Sprintf("HDMI %d", hp.Port)
+				}
+				if err := c.client.SetDeviceInfo(ctx, id, icon, label); err != nil {
+					c.setStatus(fmt.Sprintf("Imported UI, but failed to set %s icon/label: %v", id, err))
+					return
+				}
+			}
+			if err := c.client.SetHDMIInputSettings(ctx, webos.HDMIInputSettings{
+				Port:                hp.Port,
+				UHDDeepColor:        hp.UHDDeepColor,
+				HDMIPCMode:          hp.HDMIPCMode,
+				GameOptimizer:       hp.GameOptimizer,
+				InstantGameResponse: hp.InstantGameResponse,
+				FreeSyncOLED:        hp.FreeSyncOLED,
+			}); err != nil {
+				c.setStatus(fmt.Sprintf("Imported UI, but failed to apply HDMI %d settings: %v", hp.Port, err))
+				return
+			}
+		}
+
+		if err := c.client.SetAllPictureSettings(ctx, p.Picture); err != nil {
+			c.setStatus(fmt.Sprintf("Imported HDMI settings, but failed to apply picture settings: %v", err))
+			return
+		}
+
+		c.setStatus(fmt.Sprintf("Imported and applied %s to TV.", filepath.Base(path)))
 		c.probeAllFromTV()
 	}()
 }
