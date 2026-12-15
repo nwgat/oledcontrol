@@ -14,7 +14,7 @@ import (
 	"github.com/gogpu/ui/core/slider"
 	"github.com/gogpu/ui/primitives"
 	"github.com/gogpu/ui/state"
-	"github.com/gogpu/ui/theme/material3"
+	"github.com/gogpu/ui/theme/fluent"
 	"github.com/gogpu/ui/widget"
 
 	"github.com/nwgat/oledcontrol/internal/webos"
@@ -185,39 +185,39 @@ func (p *pictureSignals) snapshot() webos.PictureSettings {
 	}
 }
 
-func (c *Controller) buildBrightnessTab(m3 *material3.Theme) widget.Widget {
-	btnPainter := material3.ButtonPainter{Theme: m3}
-	cbPainter := material3.CheckboxPainter{Theme: m3}
+func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
+	cbPainter := fluent.CheckboxPainter{Theme: fl}
 
-	modeCard := cardBox(
-		sectionTitle("Picture Mode"),
+	modeCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Picture Mode"),
 		primitives.HBox(
-			c.enumDropdown(m3, webos.PictureModeOptions, c.pic.pictureModeIdx, 320),
+			c.enumDropdown(fl, webos.PictureModeOptions, c.pic.pictureModeIdx, 300),
 			button.New(
-				button.Text("Apply Picture Mode"),
+				button.Text("Apply Mode"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyPictureMode),
 			),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
 	)
 
-	brightnessCard := cardBox(
-		sectionTitle("Brightness — Advanced Settings"),
-		c.sliderRow(m3, "OLED Pixel Brightness", c.pic.backlight, 0, 100),
-		c.sliderRow(m3, "Adjust Contrast", c.pic.contrast, 0, 100),
-		c.sliderRow(m3, "Screen Brightness (Black Level)", c.pic.brightness, 0, 100),
-		c.dropdownRow(m3, "Auto Dynamic Contrast", webos.OffLowMedHighOptions, c.pic.dynamicContrast),
-		c.dropdownRow(m3, "HDR Dynamic Tone Mapping", webos.HDRToneMappingOptions, c.pic.hdrToneMapping),
-		c.dropdownRow(m3, "Peak Brightness", webos.OffLowMedHighOptions, c.pic.peakBrightness),
-		c.dropdownRow(m3, "Gamma (Adjust Brightness)", webos.GammaOptions, c.pic.gamma),
-		c.dropdownRow(m3, "Video Range / HDMI Black Level", webos.BlackLevelOptions, c.pic.blackLevel),
-		c.dropdownRow(m3, "Energy Saving", webos.EnergySavingOptions, c.pic.energySaving),
+	brightnessCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Brightness — Advanced Settings"),
+		c.sliderRow(fl, "OLED Pixel Brightness", c.pic.backlight, 0, 100),
+		c.sliderRow(fl, "Adjust Contrast", c.pic.contrast, 0, 100),
+		c.sliderRow(fl, "Screen Brightness (Black Level)", c.pic.brightness, 0, 100),
+		c.dropdownRow(fl, "Auto Dynamic Contrast", webos.OffLowMedHighOptions, c.pic.dynamicContrast),
+		c.dropdownRow(fl, "HDR Dynamic Tone Mapping", webos.HDRToneMappingOptions, c.pic.hdrToneMapping),
+		c.dropdownRow(fl, "Peak Brightness", webos.OffLowMedHighOptions, c.pic.peakBrightness),
+		c.dropdownRow(fl, "Gamma (Adjust Brightness)", webos.GammaOptions, c.pic.gamma),
+		c.dropdownRow(fl, "Video Range / Black Level", webos.BlackLevelOptions, c.pic.blackLevel),
+		c.dropdownRow(fl, "Energy Saving", webos.EnergySavingOptions, c.pic.energySaving),
 		checkbox.New(
 			checkbox.LabelOpt("Motion Eye Care"),
 			checkbox.CheckedSignal(c.pic.motionEyeCare),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		primitives.HBox(
@@ -225,15 +225,15 @@ func (c *Controller) buildBrightnessTab(m3 *material3.Theme) widget.Widget {
 				button.Text("Apply Brightness"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyBrightness),
 			),
 			button.New(
-				button.Text("Reload Picture Settings"),
+				button.Text("Re-Probe"),
 				button.VariantOpt(button.Outlined),
 				button.PainterOpt(btnPainter),
 				button.DisabledSignal(c.disconnectedSig),
-				button.OnClick(c.onRefreshPicture),
+				button.OnClick(c.onProbeAll),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
@@ -241,27 +241,27 @@ func (c *Controller) buildBrightnessTab(m3 *material3.Theme) widget.Widget {
 	content := primitives.VBox(modeCard, brightnessCard).
 		Padding(16).
 		Gap(14).
-		Background(colorOLEDBlack)
+		Background(fl.Colors.Surface)
 
-	return scrollview.New(content, scrollview.PainterOpt(material3.ScrollbarPainter{Theme: m3}))
+	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
 }
 
-func (c *Controller) buildColorTab(m3 *material3.Theme) widget.Widget {
-	btnPainter := material3.ButtonPainter{Theme: m3}
-	cbPainter := material3.CheckboxPainter{Theme: m3}
+func (c *Controller) buildColorTab(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
+	cbPainter := fluent.CheckboxPainter{Theme: fl}
 
-	colorCard := cardBox(
-		sectionTitle("Color & White Balance — Advanced Settings"),
-		c.sliderRow(m3, "Color Depth", c.pic.color, 0, 100),
-		c.sliderRow(m3, "Tint (Red -50 / Green +50)", c.pic.tint, -50, 50),
-		c.dropdownRow(m3, "Color Gamut", webos.ColorGamutOptions, c.pic.colorGamut),
-		c.dropdownRow(m3, "Color Upgrade / Dynamic Color", webos.OffLowMedHighOptions, c.pic.dynamicColor),
-		c.sliderRow(m3, "Color Temperature (Warm -50 / Cool +50)", c.pic.colorTemp, -50, 50),
-		c.dropdownRow(m3, "White Balance Preset", webos.WhiteBalancePresetOptions, c.pic.wbPreset),
+	colorCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Color & White Balance"),
+		c.sliderRow(fl, "Color Depth", c.pic.color, 0, 100),
+		c.sliderRow(fl, "Tint (Red -50 / Green +50)", c.pic.tint, -50, 50),
+		c.dropdownRow(fl, "Color Gamut", webos.ColorGamutOptions, c.pic.colorGamut),
+		c.dropdownRow(fl, "Dynamic Color", webos.OffLowMedHighOptions, c.pic.dynamicColor),
+		c.sliderRow(fl, "Color Temp (Warm -50 / Cool +50)", c.pic.colorTemp, -50, 50),
+		c.dropdownRow(fl, "White Balance Preset", webos.WhiteBalancePresetOptions, c.pic.wbPreset),
 		checkbox.New(
 			checkbox.LabelOpt("Reduce Blue Light (Eye Comfort Mode)"),
 			checkbox.CheckedSignal(c.pic.eyeComfortMode),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		primitives.HBox(
@@ -269,15 +269,15 @@ func (c *Controller) buildColorTab(m3 *material3.Theme) widget.Widget {
 				button.Text("Apply Color"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyColor),
 			),
 			button.New(
-				button.Text("Reload Picture Settings"),
+				button.Text("Re-Probe"),
 				button.VariantOpt(button.Outlined),
 				button.PainterOpt(btnPainter),
 				button.DisabledSignal(c.disconnectedSig),
-				button.OnClick(c.onRefreshPicture),
+				button.OnClick(c.onProbeAll),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
@@ -285,67 +285,67 @@ func (c *Controller) buildColorTab(m3 *material3.Theme) widget.Widget {
 	content := primitives.VBox(colorCard).
 		Padding(16).
 		Gap(14).
-		Background(colorOLEDBlack)
+		Background(fl.Colors.Surface)
 
-	return scrollview.New(content, scrollview.PainterOpt(material3.ScrollbarPainter{Theme: m3}))
+	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
 }
 
-func (c *Controller) buildClarityAndAITab(m3 *material3.Theme) widget.Widget {
-	btnPainter := material3.ButtonPainter{Theme: m3}
-	cbPainter := material3.CheckboxPainter{Theme: m3}
+func (c *Controller) buildClarityAndAITab(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
+	cbPainter := fluent.CheckboxPainter{Theme: fl}
 
-	clarityCard := cardBox(
-		sectionTitle("Clarity & TruMotion — Advanced Settings"),
-		c.sliderRow(m3, "Adjust Sharpness", c.pic.sharpness, 0, 50),
-		c.dropdownRow(m3, "Super Resolution", webos.OffLowMedHighOptions, c.pic.superResolution),
-		c.dropdownRow(m3, "Noise Reduction", webos.NoiseReductionOptions, c.pic.noiseReduction),
-		c.dropdownRow(m3, "MPEG Noise Reduction", webos.NoiseReductionOptions, c.pic.mpegNoiseRed),
-		c.dropdownRow(m3, "Smooth Gradation", webos.OffLowMedHighOptions, c.pic.smoothGradation),
+	clarityCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Clarity & TruMotion"),
+		c.sliderRow(fl, "Adjust Sharpness", c.pic.sharpness, 0, 50),
+		c.dropdownRow(fl, "Super Resolution", webos.OffLowMedHighOptions, c.pic.superResolution),
+		c.dropdownRow(fl, "Noise Reduction", webos.NoiseReductionOptions, c.pic.noiseReduction),
+		c.dropdownRow(fl, "MPEG Noise Reduction", webos.NoiseReductionOptions, c.pic.mpegNoiseRed),
+		c.dropdownRow(fl, "Smooth Gradation", webos.OffLowMedHighOptions, c.pic.smoothGradation),
 		checkbox.New(
 			checkbox.LabelOpt("Cinema Screen (Real Cinema)"),
 			checkbox.CheckedSignal(c.pic.realCinema),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
-		c.dropdownRow(m3, "TruMotion", webos.TruMotionModeOptions, c.pic.truMotionMode),
-		c.sliderRow(m3, "TruMotion De-Judder", c.pic.truMotionJudder, 0, 10),
-		c.sliderRow(m3, "TruMotion De-Blur", c.pic.truMotionBlur, 0, 10),
-		c.dropdownRow(m3, "OLED Motion Pro (BFI)", webos.OffLowMedHighOptions, c.pic.motionProOLED),
+		c.dropdownRow(fl, "TruMotion", webos.TruMotionModeOptions, c.pic.truMotionMode),
+		c.sliderRow(fl, "TruMotion De-Judder", c.pic.truMotionJudder, 0, 10),
+		c.sliderRow(fl, "TruMotion De-Blur", c.pic.truMotionBlur, 0, 10),
+		c.dropdownRow(fl, "OLED Motion Pro (BFI)", webos.OffLowMedHighOptions, c.pic.motionProOLED),
 		checkbox.New(
 			checkbox.LabelOpt("Dolby Vision Precision Detail"),
 			checkbox.CheckedSignal(c.pic.dolbyPrecision),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		button.New(
 			button.Text("Apply Clarity & Motion"),
 			button.VariantOpt(button.Filled),
 			button.PainterOpt(btnPainter),
-			button.DisabledSignal(c.disconnectedSig),
+			button.DisabledFn(c.isWriteLocked),
 			button.OnClick(c.onApplyClarity),
 		),
 	)
 
-	aspectAICard := cardBox(
-		sectionTitle("Aspect Ratio & AI Picture"),
-		c.dropdownRow(m3, "Aspect Ratio", webos.AspectRatioOptions, c.pic.aspectRatio),
-		c.dropdownRow(m3, "Just Scan", webos.JustScanOptions, c.pic.justScan),
+	aspectAICard := c.cardBox(fl,
+		c.sectionTitle(fl, "Aspect Ratio & AI Picture"),
+		c.dropdownRow(fl, "Aspect Ratio", webos.AspectRatioOptions, c.pic.aspectRatio),
+		c.dropdownRow(fl, "Just Scan", webos.JustScanOptions, c.pic.justScan),
 		checkbox.New(
 			checkbox.LabelOpt("AI Picture Pro"),
 			checkbox.CheckedSignal(c.pic.aiPicture),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("AI Brightness Settings"),
 			checkbox.CheckedSignal(c.pic.aiBrightness),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("AI Genre Selection"),
 			checkbox.CheckedSignal(c.pic.aiGenre),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		primitives.HBox(
@@ -353,14 +353,14 @@ func (c *Controller) buildClarityAndAITab(m3 *material3.Theme) widget.Widget {
 				button.Text("Apply Aspect & AI"),
 				button.VariantOpt(button.Tonal),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyAspectAndAI),
 			),
 			button.New(
 				button.Text("Apply All Picture Settings"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyAllPicture),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
@@ -369,44 +369,44 @@ func (c *Controller) buildClarityAndAITab(m3 *material3.Theme) widget.Widget {
 	content := primitives.VBox(clarityCard, aspectAICard).
 		Padding(16).
 		Gap(14).
-		Background(colorOLEDBlack)
+		Background(fl.Colors.Surface)
 
-	return scrollview.New(content, scrollview.PainterOpt(material3.ScrollbarPainter{Theme: m3}))
+	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
 }
 
-func (c *Controller) sliderRow(m3 *material3.Theme, label string, sig state.Signal[float32], minVal, maxVal float32) widget.Widget {
+func (c *Controller) sliderRow(fl *fluent.Theme, label string, sig state.Signal[float32], minVal, maxVal float32) widget.Widget {
 	return primitives.HBox(
 		primitives.Box(
-			primitives.Text(label).FontSize(13).Color(colorTextPrimary),
-		).Width(245),
+			primitives.Text(label).FontSize(13).Color(fl.Colors.OnSurface),
+		).Width(230),
 		primitives.Box(
 			slider.New(
 				slider.Min(minVal),
 				slider.Max(maxVal),
 				slider.Step(1),
 				slider.ValueSignal(sig),
-				slider.DisabledSignal(c.disconnectedSig),
-				slider.PainterOpt(material3.SliderPainter{Theme: m3}),
+				slider.DisabledFn(c.isWriteLocked),
+				slider.PainterOpt(fluent.SliderPainter{Theme: fl}),
 			),
-		).Width(320),
+		).Width(300),
 		primitives.Box(
 			primitives.TextFn(func() string {
 				return fmt.Sprintf("%d", int(math.Round(float64(sig.Get()))))
-			}).FontSize(13).Bold().Color(colorTextPrimary),
-		).Width(45),
-	).Gap(10).CrossAlign(primitives.CrossAxisCenter)
+			}).FontSize(13).Bold().Color(fl.Colors.OnSurface),
+		).Width(44),
+	).Gap(12).CrossAlign(primitives.CrossAxisCenter)
 }
 
-func (c *Controller) dropdownRow(m3 *material3.Theme, label string, opts []webos.EnumOption, sig state.Signal[int]) widget.Widget {
+func (c *Controller) dropdownRow(fl *fluent.Theme, label string, opts []webos.EnumOption, sig state.Signal[int]) widget.Widget {
 	return primitives.HBox(
 		primitives.Box(
-			primitives.Text(label).FontSize(13).Color(colorTextPrimary),
-		).Width(245),
-		c.enumDropdown(m3, opts, sig, 280),
-	).Gap(10).CrossAlign(primitives.CrossAxisCenter)
+			primitives.Text(label).FontSize(13).Color(fl.Colors.OnSurface),
+		).Width(230),
+		c.enumDropdown(fl, opts, sig, 270),
+	).Gap(12).CrossAlign(primitives.CrossAxisCenter)
 }
 
-func (c *Controller) enumDropdown(m3 *material3.Theme, opts []webos.EnumOption, sig state.Signal[int], width float32) widget.Widget {
+func (c *Controller) enumDropdown(fl *fluent.Theme, opts []webos.EnumOption, sig state.Signal[int], width float32) widget.Widget {
 	labels := make([]string, len(opts))
 	for i, o := range opts {
 		labels[i] = o.Label
@@ -415,8 +415,8 @@ func (c *Controller) enumDropdown(m3 *material3.Theme, opts []webos.EnumOption, 
 		dropdown.New(
 			dropdown.Items(labels...),
 			dropdown.SelectedSignal(sig),
-			dropdown.DisabledFn(func() bool { return c.disconnectedSig.Get() }),
-			dropdown.PainterOpt(material3.DropdownPainter{Theme: m3}),
+			dropdown.DisabledFn(c.isWriteLocked),
+			dropdown.PainterOpt(fluent.DropdownPainter{Theme: fl}),
 		),
 	).Width(width)
 }
@@ -440,32 +440,8 @@ func optionValue(opts []webos.EnumOption, idx int) string {
 	return opts[idx].Value
 }
 
-func (c *Controller) refreshPictureFromTV() {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	ps, err := c.client.GetPictureSettings(ctx)
-	if err != nil {
-		c.setStatus(fmt.Sprintf("Could not read picture settings: %v", err))
-		return
-	}
-	c.pic.applyFrom(ps)
-	c.requestRedraw()
-}
-
-func (c *Controller) onRefreshPicture() {
-	if !c.client.Connected() {
-		return
-	}
-	c.setStatus("Reloading picture settings from TV...")
-	go func() {
-		c.refreshPictureFromTV()
-		c.setStatus("Reloaded picture settings from TV.")
-	}()
-}
-
 func (c *Controller) onApplyPictureMode() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	mode := optionValue(webos.PictureModeOptions, c.pic.pictureModeIdx.Get())
@@ -477,13 +453,13 @@ func (c *Controller) onApplyPictureMode() {
 			c.setStatus("Failed to set picture mode: " + err.Error())
 			return
 		}
-		c.setStatus(fmt.Sprintf("Picture mode set to %s. Reloading values...", mode))
-		c.refreshPictureFromTV()
+		c.setStatus(fmt.Sprintf("Picture mode set to %s. Re-probing...", mode))
+		c.probeAllFromTV()
 	}()
 }
 
 func (c *Controller) onApplyBrightness() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	ps := c.pic.snapshot()
@@ -500,7 +476,7 @@ func (c *Controller) onApplyBrightness() {
 }
 
 func (c *Controller) onApplyColor() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	ps := c.pic.snapshot()
@@ -517,7 +493,7 @@ func (c *Controller) onApplyColor() {
 }
 
 func (c *Controller) onApplyClarity() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	ps := c.pic.snapshot()
@@ -534,7 +510,7 @@ func (c *Controller) onApplyClarity() {
 }
 
 func (c *Controller) onApplyAspectAndAI() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	ps := c.pic.snapshot()
@@ -551,7 +527,7 @@ func (c *Controller) onApplyAspectAndAI() {
 }
 
 func (c *Controller) onApplyAllPicture() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	ps := c.pic.snapshot()

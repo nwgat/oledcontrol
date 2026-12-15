@@ -3,7 +3,6 @@ package gui
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,60 +14,61 @@ import (
 	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/core/checkbox"
 	"github.com/gogpu/ui/core/dropdown"
-	"github.com/gogpu/ui/core/radio"
 	"github.com/gogpu/ui/core/scrollview"
 	"github.com/gogpu/ui/core/tabview"
 	"github.com/gogpu/ui/core/textfield"
 	"github.com/gogpu/ui/desktop"
 	"github.com/gogpu/ui/primitives"
 	"github.com/gogpu/ui/state"
-	"github.com/gogpu/ui/theme/material3"
+	"github.com/gogpu/ui/theme/fluent"
 	"github.com/gogpu/ui/widget"
 
 	"github.com/nwgat/oledcontrol/internal/config"
 	"github.com/nwgat/oledcontrol/internal/webos"
 )
 
-var (
-	colorOLEDBlack   = widget.Hex(0x0B0D10)
-	colorCardBG      = widget.Hex(0x161920)
-	colorCardBorder  = widget.Hex(0x282D38)
-	colorTextPrimary = widget.Hex(0xF2F4F8)
-	colorTextMuted   = widget.Hex(0x9AA3B2)
-	colorAccent      = widget.Hex(0xC8102E) // LG OLED crimson accent
-)
-
 // Controller owns the LG webOS client, persisted config, and reactive UI signals.
 type Controller struct {
-	mu         sync.Mutex
-	client     *webos.Client
-	cfg        config.Config
-	cfgPath    string
-	gogpuApp   *gogpu.App
-	inputsByID map[string]webos.ExternalInput
+	mu           sync.Mutex
+	client       *webos.Client
+	cfg          config.Config
+	cfgPath      string
+	gogpuApp     *gogpu.App
+	inputsByID   map[string]webos.ExternalInput
+	hdmiSettings map[int]webos.HDMIInputSettings
+	activeInput  string
 
-	// Connection & HDMI input signals
+	// Connection & mode signals
 	hostSig         state.Signal[string]
 	statusSig       state.Signal[string]
-	activeInputSig  state.Signal[string]
-	selectedPortSig state.Signal[string]
-	iconIdxSig      state.Signal[int]
-	labelSig        state.Signal[string]
+	readOnlySig     state.Signal[bool]
+	busySig         state.Signal[bool]
+	disconnectedSig state.Signal[bool]
 
+	// Selected HDMI & sidebar labels
+	selectedPortSig state.Signal[int]
+	portTitleSig    state.Signal[string]
+	hdmiLabels      [4]state.Signal[string]
+
+	// Read-only probe summary text
+	probeHDMITextSig    state.Signal[string]
+	probePictureTextSig state.Signal[string]
+	probeSkippedTextSig state.Signal[string]
+
+	// Selected HDMI editable signals
+	iconIdxSig         state.Signal[int]
+	labelSig           state.Signal[string]
 	deepColorSig       state.Signal[bool]
 	pcModeSig          state.Signal[bool]
 	gameOptimizerSig   state.Signal[bool]
 	instantGameRespSig state.Signal[bool]
 	freeSyncSig        state.Signal[bool]
 
-	busySig         state.Signal[bool]
-	disconnectedSig state.Signal[bool]
-
 	// Picture Mode & Advanced Picture signals
 	pic pictureSignals
 }
 
-// Run launches the GoGPU desktop window for LG OLED C2 input and picture control.
+// Run launches the GoGPU desktop window following the system/Windows Fluent theme.
 func Run() error {
 	cfgPath, _ := config.DefaultPath()
 	cfg := config.Default()
@@ -78,50 +78,62 @@ func Run() error {
 		}
 	}
 
-	m3 := material3.NewDark(colorAccent)
-
 	gogpuApp := gogpu.NewApp(gogpu.DefaultConfig().
-		WithTitle("OLED Control — LG webOS C2 Input & Picture Settings").
-		WithSize(800, 880))
+		WithTitle("OLED Control — LG webOS C2").
+		WithSize(1000, 740))
+
+	fl := detectSystemTheme(gogpuApp)
 
 	uiApp := app.New(
 		app.WithWindowProvider(gogpuApp),
 		app.WithPlatformProvider(gogpuApp),
 		app.WithEventSource(gogpuApp.EventSource()),
-		app.WithTheme(m3.AsTheme()),
+		app.WithTheme(fl.AsTheme()),
 	)
 
 	ctrl := newController(cfg, cfgPath, gogpuApp)
 	defer ctrl.Close()
 
-	uiApp.SetRoot(ctrl.buildRoot(m3))
+	uiApp.SetRoot(ctrl.buildRoot(fl))
 
 	return desktop.Run(gogpuApp, uiApp)
 }
 
 func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Controller {
-	portStr := strconv.Itoa(cfg.SelectedHDMI)
-	return &Controller{
-		client:             webos.NewClient(),
-		cfg:                cfg,
-		cfgPath:            cfgPath,
-		gogpuApp:           gogpuApp,
-		inputsByID:         make(map[string]webos.ExternalInput),
-		hostSig:            state.NewSignal(cfg.TVHost),
-		statusSig:          state.NewSignal("Disconnected — enter your LG OLED C2 IP address and click Connect."),
-		activeInputSig:     state.NewSignal("Active TV Input: —"),
-		selectedPortSig:    state.NewSignal(portStr),
-		iconIdxSig:         state.NewSignal(0),
-		labelSig:           state.NewSignal("PC"),
-		deepColorSig:       state.NewSignal(true),
-		pcModeSig:          state.NewSignal(false),
-		gameOptimizerSig:   state.NewSignal(false),
-		instantGameRespSig: state.NewSignal(false),
-		freeSyncSig:        state.NewSignal(false),
-		busySig:            state.NewSignal(false),
-		disconnectedSig:    state.NewSignal(true),
-		pic:                newPictureSignals(webos.DefaultPictureSettings()),
+	port := cfg.SelectedHDMI
+	if port < 1 || port > 4 {
+		port = 1
 	}
+	ctrl := &Controller{
+		client:              webos.NewClient(),
+		cfg:                 cfg,
+		cfgPath:             cfgPath,
+		gogpuApp:            gogpuApp,
+		inputsByID:          make(map[string]webos.ExternalInput),
+		hdmiSettings:        make(map[int]webos.HDMIInputSettings, 4),
+		hostSig:             state.NewSignal(cfg.TVHost),
+		statusSig:           state.NewSignal("Disconnected — enter your LG OLED C2 IP and click Connect to probe settings (read-only)."),
+		readOnlySig:         state.NewSignal(true),
+		busySig:             state.NewSignal(false),
+		disconnectedSig:     state.NewSignal(true),
+		selectedPortSig:     state.NewSignal(port),
+		portTitleSig:        state.NewSignal(fmt.Sprintf("HDMI %d", port)),
+		probeHDMITextSig:    state.NewSignal("Connect to TV to probe HDMI 1–4 settings (read-only)."),
+		probePictureTextSig: state.NewSignal("Connect to TV to probe Picture Mode and Advanced Options (read-only)."),
+		probeSkippedTextSig: state.NewSignal("None."),
+		iconIdxSig:          state.NewSignal(0),
+		labelSig:            state.NewSignal("PC"),
+		deepColorSig:        state.NewSignal(true),
+		pcModeSig:           state.NewSignal(false),
+		gameOptimizerSig:    state.NewSignal(false),
+		instantGameRespSig:  state.NewSignal(false),
+		freeSyncSig:         state.NewSignal(false),
+		pic:                 newPictureSignals(webos.DefaultPictureSettings()),
+	}
+	for i := 0; i < 4; i++ {
+		ctrl.hdmiLabels[i] = state.NewSignal(fmt.Sprintf("HDMI %d", i+1))
+	}
+	return ctrl
 }
 
 // Close disconnects the TV client cleanly.
@@ -129,6 +141,10 @@ func (c *Controller) Close() {
 	if c.client != nil {
 		_ = c.client.Close()
 	}
+}
+
+func (c *Controller) isWriteLocked() bool {
+	return c.disconnectedSig.Get() || c.readOnlySig.Get()
 }
 
 func (c *Controller) requestRedraw() {
@@ -143,35 +159,33 @@ func (c *Controller) setStatus(msg string) {
 }
 
 func (c *Controller) selectedPort() int {
-	n, err := strconv.Atoi(c.selectedPortSig.Get())
-	if err != nil || n < 1 || n > 4 {
+	p := c.selectedPortSig.Get()
+	if p < 1 || p > 4 {
 		return 1
 	}
-	return n
+	return p
 }
 
-func (c *Controller) buildRoot(m3 *material3.Theme) widget.Widget {
-	btnPainter := material3.ButtonPainter{Theme: m3}
-	tfPainter := material3.TextFieldPainter{Theme: m3}
+func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
+	tfPainter := fluent.TextFieldPainter{Theme: fl}
+	cbPainter := fluent.CheckboxPainter{Theme: fl}
 
-	header := primitives.VBox(
-		primitives.Text("LG OLED C2 — Input & Picture Control").
-			FontSize(22).
-			Bold().
-			Color(colorTextPrimary),
-		primitives.Text("").
-			ContentSignal(c.statusSig).
-			FontSize(13).
-			Color(colorTextMuted),
+	// Top connection & read-only toolbar
+	topBar := primitives.VBox(
 		primitives.HBox(
+			primitives.Text("LG OLED C2").
+				FontSize(18).
+				Bold().
+				Color(fl.Colors.OnSurface),
 			primitives.Box(
 				textfield.New(
-					textfield.Placeholder("TV IP address (e.g. 192.168.1.50)"),
+					textfield.Placeholder("TV IP (e.g. 192.168.1.10)"),
 					textfield.ValueSignal(c.hostSig),
 					textfield.PainterOpt(tfPainter),
 					textfield.OnSubmit(func(_ string) { c.onConnect() }),
 				),
-			).Width(290),
+			).Width(210),
 			button.New(
 				button.Text("Connect"),
 				button.VariantOpt(button.Filled),
@@ -187,90 +201,173 @@ func (c *Controller) buildRoot(m3 *material3.Theme) widget.Widget {
 				button.OnClick(c.onDisconnect),
 			),
 			button.New(
-				button.Text("Refresh"),
+				button.Text("Probe All"),
 				button.VariantOpt(button.Tonal),
 				button.PainterOpt(btnPainter),
 				button.DisabledSignal(c.disconnectedSig),
-				button.OnClick(c.onRefresh),
+				button.OnClick(c.onProbeAll),
+			),
+			checkbox.New(
+				checkbox.LabelOpt("Read-Only"),
+				checkbox.CheckedSignal(c.readOnlySig),
+				checkbox.PainterOpt(cbPainter),
+				checkbox.OnToggle(func(ro bool) {
+					if ro {
+						c.setStatus("Read-Only mode enabled — writes are locked.")
+					} else {
+						c.setStatus("Edit mode enabled — Apply buttons unlocked.")
+					}
+				}),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
-	).PaddingXY(20, 16).Gap(8).Background(colorCardBG).BorderStyle(1, colorCardBorder)
+		primitives.Text("").
+			ContentSignal(c.statusSig).
+			FontSize(12).
+			Color(fl.Colors.OnSurfaceSecond),
+	).PaddingXY(20, 12).Gap(6).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
+
+	// Left Sidebar: HDMI Inputs list
+	sidebar := c.buildHDMISidebar(fl)
+
+	// Right Detail Pane: Selected HDMI header + Settings tabs
+	detailHeader := primitives.HBox(
+		primitives.Text("").
+			ContentSignal(c.portTitleSig).
+			FontSize(16).
+			Bold().
+			Color(fl.Colors.OnSurface),
+	).PaddingXY(16, 10).Background(fl.Colors.Surface)
 
 	tabs := tabview.New(
 		[]tabview.Tab{
-			{Label: "HDMI Inputs", Content: c.buildHDMIInputsTab(m3)},
-			{Label: "Brightness", Content: c.buildBrightnessTab(m3)},
-			{Label: "Color", Content: c.buildColorTab(m3)},
-			{Label: "Clarity & AI", Content: c.buildClarityAndAITab(m3)},
+			{Label: "Probed (Read-Only)", Content: c.buildProbeTab(fl)},
+			{Label: "Input Settings", Content: c.buildInputSettingsTab(fl)},
+			{Label: "Brightness", Content: c.buildBrightnessTab(fl)},
+			{Label: "Color", Content: c.buildColorTab(fl)},
+			{Label: "Clarity & AI", Content: c.buildClarityAndAITab(fl)},
 		},
 		tabview.PositionOpt(tabview.Top),
-		tabview.PainterOpt(material3.TabViewPainter{Theme: m3}),
+		tabview.PainterOpt(fluent.TabViewPainter{Theme: fl}),
 	)
+
+	rightPane := primitives.VBox(
+		detailHeader,
+		primitives.Box(tabs).Width(730).Height(590),
+	).Width(730).Background(fl.Colors.Surface)
+
+	body := primitives.HBox(
+		sidebar,
+		rightPane,
+	).Background(fl.Colors.Surface)
 
 	return primitives.VBox(
-		header,
-		primitives.Box(tabs).Height(720),
-	).Background(colorOLEDBlack)
+		topBar,
+		body,
+	).Background(fl.Colors.Surface)
 }
 
-func (c *Controller) buildHDMIInputsTab(m3 *material3.Theme) widget.Widget {
-	btnPainter := material3.ButtonPainter{Theme: m3}
-	tfPainter := material3.TextFieldPainter{Theme: m3}
-	cbPainter := material3.CheckboxPainter{Theme: m3}
-	ddPainter := material3.DropdownPainter{Theme: m3}
-	radioPainter := material3.RadioPainter{Theme: m3}
+func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
 
-	// Card 1: HDMI Port Selection & Input Switching
-	inputSwitchCard := cardBox(
-		sectionTitle("HDMI Port"),
-		primitives.HBox(
-			radio.NewGroup(
-				radio.Items(
-					radio.ItemDef{Value: "1", Label: "HDMI 1"},
-					radio.ItemDef{Value: "2", Label: "HDMI 2"},
-					radio.ItemDef{Value: "3", Label: "HDMI 3"},
-					radio.ItemDef{Value: "4", Label: "HDMI 4"},
-				),
-				radio.SelectedSignal(c.selectedPortSig),
-				radio.DirectionOpt(radio.Horizontal),
-				radio.GroupPainter(radioPainter),
-				radio.OnChange(func(val string) {
-					c.onPortSelected(val)
-				}),
-			),
-		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
-		primitives.HBox(
+	children := []widget.Widget{
+		primitives.Text("HDMI Inputs").
+			FontSize(14).
+			Bold().
+			Color(fl.Colors.OnSurface),
+		primitives.Text("Select an input to view its settings.").
+			FontSize(11).
+			Color(fl.Colors.OnSurfaceSecond),
+	}
+
+	for port := 1; port <= 4; port++ {
+		p := port
+		btn := primitives.Box(
 			button.New(
-				button.Text("Switch TV to Selected HDMI"),
+				button.TextSignal(c.hdmiLabels[p-1]),
+				button.VariantOpt(button.Tonal),
+				button.PainterOpt(btnPainter),
+				button.OnClick(func() { c.onSelectPort(p) }),
+			),
+		).Width(210)
+		children = append(children, btn)
+	}
+
+	children = append(children,
+		primitives.Box(
+			button.New(
+				button.Text("Switch TV to Selected"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onSwitchInput),
 			),
-			primitives.Text("").
-				ContentSignal(c.activeInputSig).
-				FontSize(13).
-				Color(colorTextMuted),
-		).Gap(14).CrossAlign(primitives.CrossAxisCenter),
+		).Width(210).PaddingTop(12),
 	)
 
-	// Card 2: Input Icon & Label (PC Mode / Console / etc.)
+	return primitives.VBox(children...).
+		Width(250).
+		Height(640).
+		Padding(16).
+		Gap(10).
+		Background(fl.Colors.SurfaceSecondary).
+		BorderStyle(1, fl.Colors.StrokeDefault)
+}
+
+func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
+	hdmiCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Selected HDMI Input (Probed Read-Only)"),
+		primitives.Text("").
+			ContentSignal(c.probeHDMITextSig).
+			FontSize(12).
+			Color(fl.Colors.OnSurface),
+	)
+
+	pictureCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Picture, Aspect Ratio & AI Settings (Probed Read-Only)"),
+		primitives.Text("").
+			ContentSignal(c.probePictureTextSig).
+			FontSize(12).
+			Color(fl.Colors.OnSurface),
+	)
+
+	skippedCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Keys Not Allowed by TV Firmware (Skipped)"),
+		primitives.Text("").
+			ContentSignal(c.probeSkippedTextSig).
+			FontSize(12).
+			Color(fl.Colors.OnSurfaceSecond),
+	)
+
+	content := primitives.VBox(hdmiCard, pictureCard, skippedCard).
+		Padding(16).
+		Gap(14).
+		Background(fl.Colors.Surface)
+
+	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
+}
+
+func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
+	tfPainter := fluent.TextFieldPainter{Theme: fl}
+	cbPainter := fluent.CheckboxPainter{Theme: fl}
+	ddPainter := fluent.DropdownPainter{Theme: fl}
+
 	iconLabels := make([]string, len(webos.InputIconPresets))
 	for i, p := range webos.InputIconPresets {
 		iconLabels[i] = p.DisplayName
 	}
 
-	deviceInfoCard := cardBox(
-		sectionTitle("Input Icon & Label (PC Mode)"),
-		primitives.Text("Setting the input icon to PC enables full 4:4:4 chroma subsampling and low-latency PC Mode on LG OLED C2.").
+	deviceInfoCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Input Icon & Label (PC Mode)"),
+		primitives.Text("Setting the icon to PC (4:4:4) enables 4:4:4 chroma and low-latency PC Mode on LG OLED C2.").
 			FontSize(12).
-			Color(colorTextMuted),
+			Color(fl.Colors.OnSurfaceSecond),
 		primitives.HBox(
 			primitives.Box(
 				dropdown.New(
 					dropdown.Items(iconLabels...),
 					dropdown.SelectedSignal(c.iconIdxSig),
-					dropdown.DisabledFn(func() bool { return c.disconnectedSig.Get() }),
+					dropdown.DisabledFn(c.isWriteLocked),
 					dropdown.PainterOpt(ddPainter),
 					dropdown.OnChange(func(index int, _ string) {
 						if index >= 0 && index < len(webos.InputIconPresets) {
@@ -279,64 +376,64 @@ func (c *Controller) buildHDMIInputsTab(m3 *material3.Theme) widget.Widget {
 						}
 					}),
 				),
-			).Width(310),
+			).Width(250),
 			primitives.Box(
 				textfield.New(
 					textfield.Placeholder("Custom input label"),
 					textfield.ValueSignal(c.labelSig),
+					textfield.DisabledFn(c.isWriteLocked),
 					textfield.PainterOpt(tfPainter),
 				),
-			).Width(220),
-		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
+			).Width(240),
+		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
 		primitives.HBox(
 			button.New(
 				button.Text("Apply Icon & Label"),
 				button.VariantOpt(button.Tonal),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyDeviceInfo),
 			),
 			button.New(
-				button.Text("One-Click PC Monitor Preset"),
+				button.Text("PC Monitor Preset"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyPCPreset),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
 
-	// Card 3: Per-HDMI Signal & Gaming Settings
-	hdmiSettingsCard := cardBox(
-		sectionTitle("HDMI Signal & Gaming Settings"),
+	hdmiCard := c.cardBox(fl,
+		c.sectionTitle(fl, "HDMI Signal & Gaming"),
 		checkbox.New(
 			checkbox.LabelOpt("HDMI Deep Color (4K / HDR)"),
 			checkbox.CheckedSignal(c.deepColorSig),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("HDMI PC Mode"),
 			checkbox.CheckedSignal(c.pcModeSig),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("Game Optimizer"),
 			checkbox.CheckedSignal(c.gameOptimizerSig),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("Instant Game Response (VRR / G-Sync / ALLM)"),
 			checkbox.CheckedSignal(c.instantGameRespSig),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("AMD FreeSync Premium"),
 			checkbox.CheckedSignal(c.freeSyncSig),
-			checkbox.DisabledSignal(c.disconnectedSig),
+			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
 		),
 		primitives.HBox(
@@ -344,45 +441,42 @@ func (c *Controller) buildHDMIInputsTab(m3 *material3.Theme) widget.Widget {
 				button.Text("Apply HDMI Settings"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
+				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyHDMISettings),
 			),
 			button.New(
-				button.Text("Reload from TV"),
+				button.Text("Re-Probe"),
 				button.VariantOpt(button.Outlined),
 				button.PainterOpt(btnPainter),
 				button.DisabledSignal(c.disconnectedSig),
-				button.OnClick(c.onRefresh),
+				button.OnClick(c.onProbeAll),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
 
-	content := primitives.VBox(
-		inputSwitchCard,
-		deviceInfoCard,
-		hdmiSettingsCard,
-	).Padding(16).Gap(14).Background(colorOLEDBlack)
+	content := primitives.VBox(deviceInfoCard, hdmiCard).
+		Padding(16).
+		Gap(14).
+		Background(fl.Colors.Surface)
 
-	return scrollview.New(
-		content,
-		scrollview.PainterOpt(material3.ScrollbarPainter{Theme: m3}),
-	)
+	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
 }
 
-func cardBox(children ...widget.Widget) *primitives.BoxWidget {
+func (c *Controller) cardBox(fl *fluent.Theme, children ...widget.Widget) *primitives.BoxWidget {
 	return primitives.VBox(children...).
-		Padding(18).
+		Width(680).
+		Padding(16).
 		Gap(12).
-		Background(colorCardBG).
-		Rounded(12).
-		BorderStyle(1, colorCardBorder)
+		Background(fl.Colors.SurfaceSecondary).
+		Rounded(8).
+		BorderStyle(1, fl.Colors.StrokeDefault)
 }
 
-func sectionTitle(title string) *primitives.TextWidget {
+func (c *Controller) sectionTitle(fl *fluent.Theme, title string) *primitives.TextWidget {
 	return primitives.Text(title).
-		FontSize(16).
+		FontSize(14).
 		Bold().
-		Color(colorTextPrimary)
+		Color(fl.Colors.OnSurface)
 }
 
 func (c *Controller) saveConfig() {
@@ -439,74 +533,102 @@ func (c *Controller) onConnect() {
 		c.saveConfig()
 
 		c.disconnectedSig.Set(false)
-		c.setStatus(fmt.Sprintf("Connected to %s. Loading HDMI & picture settings...", host))
-		c.refreshFromTV()
+		c.setStatus(fmt.Sprintf("Connected to %s — probing all settings (read-only)...", host))
+		c.probeAllFromTV()
 	}()
 }
 
 func (c *Controller) onDisconnect() {
 	_ = c.client.Close()
 	c.disconnectedSig.Set(true)
-	c.activeInputSig.Set("Active TV Input: —")
 	c.setStatus("Disconnected.")
 }
 
-func (c *Controller) onPortSelected(val string) {
-	port, err := strconv.Atoi(val)
-	if err != nil || port < 1 || port > 4 {
+func (c *Controller) onProbeAll() {
+	if !c.client.Connected() {
 		return
 	}
+	c.setStatus("Probing all TV settings (read-only)...")
+	go c.probeAllFromTV()
+}
+
+func (c *Controller) onSelectPort(port int) {
+	if port < 1 || port > 4 {
+		return
+	}
+	c.selectedPortSig.Set(port)
+
 	c.mu.Lock()
 	c.cfg.SelectedHDMI = port
 	c.mu.Unlock()
 	c.saveConfig()
 
-	if c.client.Connected() {
-		go c.refreshPortSettings(port)
-	}
+	c.syncSelectedPortUI(port)
+	c.requestRedraw()
 }
 
-func (c *Controller) onRefresh() {
-	if !c.client.Connected() {
-		return
-	}
-	go c.refreshFromTV()
-}
-
-func (c *Controller) refreshFromTV() {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+func (c *Controller) probeAllFromTV() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	if inputs, err := c.client.GetExternalInputs(ctx); err == nil {
-		c.mu.Lock()
-		c.inputsByID = make(map[string]webos.ExternalInput, len(inputs))
-		for _, in := range inputs {
-			c.inputsByID[in.ID] = in
-		}
-		c.mu.Unlock()
-	}
-
-	if active, err := c.client.GetActiveInput(ctx); err == nil && active != "" {
-		c.activeInputSig.Set("Active TV Input: " + active)
-	}
-
-	c.refreshPortSettings(c.selectedPort())
-	c.refreshPictureFromTV()
-}
-
-func (c *Controller) refreshPortSettings(port int) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	inputID, err := webos.InputID(port)
+	res, err := c.client.ProbeAllSettings(ctx)
 	if err != nil {
+		c.setStatus("Probe failed: " + err.Error())
 		return
 	}
 
-	// Sync icon & label from cached external inputs.
 	c.mu.Lock()
-	ext, hasExt := c.inputsByID[inputID]
+	c.inputsByID = make(map[string]webos.ExternalInput, len(res.ExternalInputs))
+	for _, in := range res.ExternalInputs {
+		c.inputsByID[in.ID] = in
+	}
+	c.hdmiSettings = res.HDMISettings
+	c.activeInput = res.ActiveInput
 	c.mu.Unlock()
+
+	// Update sidebar labels with real TV names and active indicator.
+	for port := 1; port <= 4; port++ {
+		id := fmt.Sprintf("HDMI_%d", port)
+		label := fmt.Sprintf("HDMI %d", port)
+		if ext, ok := c.inputsByID[id]; ok && ext.Label != "" && !strings.EqualFold(ext.Label, label) {
+			label = fmt.Sprintf("HDMI %d — %s", port, ext.Label)
+		}
+		if res.ActiveInput == id {
+			label += " [Active]"
+		}
+		c.hdmiLabels[port-1].Set(label)
+	}
+
+	c.pic.applyFrom(res.Picture)
+	c.syncSelectedPortUI(c.selectedPort())
+	c.updateProbeReadout(res)
+
+	modeNote := "Read-Only"
+	if !c.readOnlySig.Get() {
+		modeNote = "Edit Mode"
+	}
+	c.setStatus(fmt.Sprintf("Probed %d settings (%d skipped by TV). Active: %s [%s]",
+		len(res.Entries)-len(res.Unsupported), len(res.Unsupported), valueOrDash(res.ActiveInput), modeNote))
+}
+
+func (c *Controller) syncSelectedPortUI(port int) {
+	id := fmt.Sprintf("HDMI_%d", port)
+
+	c.mu.Lock()
+	ext, hasExt := c.inputsByID[id]
+	hs, hasHS := c.hdmiSettings[port]
+	active := c.activeInput
+	c.mu.Unlock()
+
+	title := fmt.Sprintf("HDMI %d", port)
+	if hasExt && ext.Label != "" && !strings.EqualFold(ext.Label, title) {
+		title = fmt.Sprintf("HDMI %d — %s", port, ext.Label)
+	}
+	if active == id {
+		title += " (Active on TV)"
+	}
+	c.portTitleSig.Set(title)
+
 	if hasExt {
 		if ext.Label != "" {
 			c.labelSig.Set(ext.Label)
@@ -520,22 +642,50 @@ func (c *Controller) refreshPortSettings(port int) {
 		}
 	}
 
-	settings, err := c.client.GetHDMIInputSettings(ctx, port)
-	if err != nil {
-		c.setStatus(fmt.Sprintf("Connected (could not read HDMI %d settings: %v)", port, err))
-		return
+	if hasHS {
+		c.deepColorSig.Set(hs.UHDDeepColor)
+		c.pcModeSig.Set(hs.HDMIPCMode)
+		c.gameOptimizerSig.Set(hs.GameOptimizer)
+		c.instantGameRespSig.Set(hs.InstantGameResponse)
+		c.freeSyncSig.Set(hs.FreeSyncOLED)
 	}
 
-	c.deepColorSig.Set(settings.UHDDeepColor)
-	c.pcModeSig.Set(settings.HDMIPCMode)
-	c.gameOptimizerSig.Set(settings.GameOptimizer)
-	c.instantGameRespSig.Set(settings.InstantGameResponse)
-	c.freeSyncSig.Set(settings.FreeSyncOLED)
-	c.setStatus(fmt.Sprintf("Loaded HDMI %d and picture settings.", port))
+	var b strings.Builder
+	fmt.Fprintf(&b, "Input ID: %s\n", id)
+	if hasExt {
+		fmt.Fprintf(&b, "Label: %s   |   Icon: %s   |   Connected: %v\n", ext.Label, ext.Icon, ext.Connected)
+	}
+	if hasHS {
+		fmt.Fprintf(&b, "HDMI Deep Color: %s   |   HDMI PC Mode: %s\n", boolText(hs.UHDDeepColor), boolText(hs.HDMIPCMode))
+		fmt.Fprintf(&b, "Game Optimizer: %s   |   Instant Game Response (VRR): %s   |   FreeSync: %s",
+			boolText(hs.GameOptimizer), boolText(hs.InstantGameResponse), boolText(hs.FreeSyncOLED))
+	}
+	c.probeHDMITextSig.Set(b.String())
+}
+
+func (c *Controller) updateProbeReadout(res webos.ProbeResult) {
+	var picLines []string
+	for _, e := range res.Entries {
+		if !e.Supported || e.Category == "other" {
+			continue
+		}
+		picLines = append(picLines, fmt.Sprintf("[%s] %s = %s", e.Category, e.Key, e.Value))
+	}
+	if len(picLines) == 0 {
+		c.probePictureTextSig.Set("No picture settings returned by TV.")
+	} else {
+		c.probePictureTextSig.Set(strings.Join(picLines, "\n"))
+	}
+
+	if len(res.Unsupported) == 0 {
+		c.probeSkippedTextSig.Set("None — all probed keys were accepted by the TV.")
+	} else {
+		c.probeSkippedTextSig.Set(strings.Join(res.Unsupported, ", "))
+	}
 }
 
 func (c *Controller) onSwitchInput() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	port := c.selectedPort()
@@ -553,14 +703,13 @@ func (c *Controller) onSwitchInput() {
 			c.setStatus("Failed to switch input: " + err.Error())
 			return
 		}
-		c.activeInputSig.Set("Active TV Input: " + inputID)
-		c.setStatus(fmt.Sprintf("Switched TV to %s.", inputID))
-		c.refreshPictureFromTV()
+		c.setStatus(fmt.Sprintf("Switched TV to %s. Re-probing...", inputID))
+		c.probeAllFromTV()
 	}()
 }
 
 func (c *Controller) onApplyDeviceInfo() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	port := c.selectedPort()
@@ -589,11 +738,12 @@ func (c *Controller) onApplyDeviceInfo() {
 			return
 		}
 		c.setStatus(fmt.Sprintf("Updated %s to %s (%s).", inputID, label, preset.ID))
+		c.probeAllFromTV()
 	}()
 }
 
 func (c *Controller) onApplyHDMISettings() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	port := c.selectedPort()
@@ -616,11 +766,12 @@ func (c *Controller) onApplyHDMISettings() {
 			return
 		}
 		c.setStatus(fmt.Sprintf("Applied HDMI %d settings.", port))
+		c.probeAllFromTV()
 	}()
 }
 
 func (c *Controller) onApplyPCPreset() {
-	if !c.client.Connected() {
+	if c.isWriteLocked() {
 		return
 	}
 	port := c.selectedPort()
@@ -634,14 +785,21 @@ func (c *Controller) onApplyPCPreset() {
 			c.setStatus("Failed to apply PC preset: " + err.Error())
 			return
 		}
-
-		c.iconIdxSig.Set(0) // "pc"
-		c.labelSig.Set("PC")
-		c.deepColorSig.Set(true)
-		c.pcModeSig.Set(true)
-		c.gameOptimizerSig.Set(true)
-		c.instantGameRespSig.Set(true)
-		c.freeSyncSig.Set(false)
-		c.setStatus(fmt.Sprintf("Applied PC Monitor preset to HDMI %d (PC icon, Deep Color, PC Mode, Game Optimizer, VRR).", port))
+		c.setStatus(fmt.Sprintf("Applied PC Monitor preset to HDMI %d.", port))
+		c.probeAllFromTV()
 	}()
+}
+
+func boolText(v bool) string {
+	if v {
+		return "ON"
+	}
+	return "OFF"
+}
+
+func valueOrDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "—"
+	}
+	return s
 }

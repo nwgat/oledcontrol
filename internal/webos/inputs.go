@@ -29,16 +29,16 @@ type InputIconPreset struct {
 
 // InputIconPresets lists the supported LG OLED C2 HDMI input icon presets.
 var InputIconPresets = []InputIconPreset{
-	{ID: "pc", DisplayName: "PC (4:4:4 Chroma / Low Latency)", DefaultLabel: "PC"},
+	{ID: "pc", DisplayName: "PC (4:4:4)", DefaultLabel: "PC"},
 	{ID: "gameconsole", DisplayName: "Game Console", DefaultLabel: "Game Console"},
-	{ID: "HDMI_1", DisplayName: "HDMI 1 (Default)", DefaultLabel: "HDMI 1"},
-	{ID: "HDMI_2", DisplayName: "HDMI 2 (Default)", DefaultLabel: "HDMI 2"},
-	{ID: "HDMI_3", DisplayName: "HDMI 3 (Default)", DefaultLabel: "HDMI 3"},
-	{ID: "HDMI_4", DisplayName: "HDMI 4 (Default)", DefaultLabel: "HDMI 4"},
+	{ID: "HDMI_1", DisplayName: "HDMI 1", DefaultLabel: "HDMI 1"},
+	{ID: "HDMI_2", DisplayName: "HDMI 2", DefaultLabel: "HDMI 2"},
+	{ID: "HDMI_3", DisplayName: "HDMI 3", DefaultLabel: "HDMI 3"},
+	{ID: "HDMI_4", DisplayName: "HDMI 4", DefaultLabel: "HDMI 4"},
 	{ID: "settopbox", DisplayName: "Set-Top Box", DefaultLabel: "Set-Top Box"},
 	{ID: "bluray", DisplayName: "Blu-ray Player", DefaultLabel: "Blu-ray Player"},
 	{ID: "hometheater", DisplayName: "Home Theater", DefaultLabel: "Home Theater"},
-	{ID: "streamingbox", DisplayName: "Streaming Box (OTT)", DefaultLabel: "Streaming Box"},
+	{ID: "streamingbox", DisplayName: "Streaming Box", DefaultLabel: "Streaming Box"},
 	{ID: "dvd", DisplayName: "DVD Player", DefaultLabel: "DVD Player"},
 	{ID: "satellite", DisplayName: "Satellite", DefaultLabel: "Satellite"},
 	{ID: "camera", DisplayName: "Camera", DefaultLabel: "Camera"},
@@ -143,34 +143,24 @@ func (c *Client) GetHDMIInputSettings(ctx context.Context, port int) (HDMIInputS
 	}
 
 	keys := hdmiSettingKeys(port)
-	raw, err := c.Request(ctx, "settings/getSystemSettings", map[string]any{
-		"category": "other",
-		"keys": []string{
-			keys.uhdDeepColor,
-			keys.hdmiPCMode,
-			keys.gameMode,
-			keys.gameOptimization,
-			keys.freesyncOLED,
-		},
+	vals, _, err := c.probeSystemSettingsCategory(ctx, "other", []string{
+		keys.uhdDeepColor,
+		keys.hdmiPCMode,
+		keys.gameMode,
+		keys.gameOptimization,
+		keys.freesyncOLED,
 	})
 	if err != nil {
 		return HDMIInputSettings{}, err
 	}
 
-	var resp struct {
-		Settings map[string]any `json:"settings"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return HDMIInputSettings{}, fmt.Errorf("decode HDMI settings: %w", err)
-	}
-
 	return HDMIInputSettings{
 		Port:                port,
-		UHDDeepColor:        isSettingOn(resp.Settings[keys.uhdDeepColor]),
-		HDMIPCMode:          isSettingOn(resp.Settings[keys.hdmiPCMode]),
-		GameOptimizer:       isSettingOn(resp.Settings[keys.gameMode]),
-		InstantGameResponse: isSettingOn(resp.Settings[keys.gameOptimization]),
-		FreeSyncOLED:        isSettingOn(resp.Settings[keys.freesyncOLED]),
+		UHDDeepColor:        isSettingOn(vals[keys.uhdDeepColor]),
+		HDMIPCMode:          isSettingOn(vals[keys.hdmiPCMode]),
+		GameOptimizer:       isSettingOn(vals[keys.gameMode]),
+		InstantGameResponse: isSettingOn(vals[keys.gameOptimization]),
+		FreeSyncOLED:        isSettingOn(vals[keys.freesyncOLED]),
 	}, nil
 }
 

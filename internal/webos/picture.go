@@ -251,15 +251,38 @@ var pictureCategoryKeys = []string{
 }
 
 // GetPictureSettings reads all picture, aspectRatio, and aiPicture settings
-// from the TV. Missing keys retain defaults.
+// from the TV. Disallowed keys (webOS error -1000) are skipped automatically
+// and missing keys retain defaults.
 func (c *Client) GetPictureSettings(ctx context.Context) (PictureSettings, error) {
 	ps := DefaultPictureSettings()
 
-	picMap, err := c.getSystemSettingsCategory(ctx, "picture", pictureCategoryKeys)
+	picMap, _, err := c.probeSystemSettingsCategory(ctx, "picture", pictureCategoryKeys)
 	if err != nil {
 		return ps, err
 	}
+	applyPictureMap(&ps, picMap)
 
+	// Best-effort reads for aspectRatio and aiPicture categories.
+	if arMap, _, err := c.probeSystemSettingsCategory(ctx, "aspectRatio", []string{"arcPerApp", "justScan"}); err == nil {
+		ps.AspectRatio = stringSetting(arMap, "arcPerApp", ps.AspectRatio)
+		ps.JustScan = stringSetting(arMap, "justScan", ps.JustScan)
+	}
+	if aiMap, _, err := c.probeSystemSettingsCategory(ctx, "aiPicture", []string{"ai_Picture", "ai_Brightness", "ai_Genre"}); err == nil {
+		if v, ok := aiMap["ai_Picture"]; ok {
+			ps.AIPicture = isSettingOn(v)
+		}
+		if v, ok := aiMap["ai_Brightness"]; ok {
+			ps.AIBrightness = isSettingOn(v)
+		}
+		if v, ok := aiMap["ai_Genre"]; ok {
+			ps.AIGenre = isSettingOn(v)
+		}
+	}
+
+	return ps, nil
+}
+
+func applyPictureMap(ps *PictureSettings, picMap map[string]any) {
 	ps.PictureMode = stringSetting(picMap, "pictureMode", ps.PictureMode)
 	ps.Backlight = intSetting(picMap, "backlight", ps.Backlight)
 	ps.Contrast = intSetting(picMap, "contrast", ps.Contrast)
@@ -299,25 +322,6 @@ func (c *Client) GetPictureSettings(ctx context.Context) (PictureSettings, error
 	if v, ok := picMap["dolbyPrecisionDetail"]; ok {
 		ps.DolbyPrecisionDetail = isSettingOn(v)
 	}
-
-	// Best-effort reads for aspectRatio and aiPicture categories.
-	if arMap, err := c.getSystemSettingsCategory(ctx, "aspectRatio", []string{"arcPerApp", "justScan"}); err == nil {
-		ps.AspectRatio = stringSetting(arMap, "arcPerApp", ps.AspectRatio)
-		ps.JustScan = stringSetting(arMap, "justScan", ps.JustScan)
-	}
-	if aiMap, err := c.getSystemSettingsCategory(ctx, "aiPicture", []string{"ai_Picture", "ai_Brightness", "ai_Genre"}); err == nil {
-		if v, ok := aiMap["ai_Picture"]; ok {
-			ps.AIPicture = isSettingOn(v)
-		}
-		if v, ok := aiMap["ai_Brightness"]; ok {
-			ps.AIBrightness = isSettingOn(v)
-		}
-		if v, ok := aiMap["ai_Genre"]; ok {
-			ps.AIGenre = isSettingOn(v)
-		}
-	}
-
-	return ps, nil
 }
 
 // SetPictureMode sets the active picture mode (e.g. "game", "filmMaker", "hdrGame").

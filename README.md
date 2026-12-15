@@ -4,8 +4,10 @@ A pure-Go, zero-CGO desktop GUI built with [GoGPU](https://github.com/gogpu/gogp
 
 ## Features
 
-- **Pure Go / GPU-accelerated UI** — Material 3 dark OLED theme via `gogpu/ui`, zero CGO.
-- **LG webOS C2 SSAP Client** — connects over `wss://<tv-ip>:3001` (with automatic `ws://<tv-ip>:3000` fallback) and saves your pairing `client-key` to `~/.config/oledcontrol/config.json`.
+- **Pure Go / Native Windows Fluent UI** — follows Windows 10/11 Light/Dark theme and system accent color via `gogpu/ui/theme/fluent`, zero CGO.
+- **Read-Only Settings Probe** — safely probes all HDMI 1–4, Picture, Aspect Ratio, and AI Picture settings as read-only by default (gracefully skipping firmware-disallowed `error -1000` keys). Uncheck **Read-Only** in the top bar to unlock editing.
+- **HDMI Input → Settings Layout** — select an HDMI port from the left sidebar (showing each input's TV label and active status) to view and edit its settings on the right.
+- **LG webOS C2 SSAP Client** — connects over `wss://<tv-ip>:3001` (with automatic `ws://<tv-ip>:3000` fallback) and saves your pairing `client-key` to your user config directory.
 - **HDMI Input Switching** — select HDMI 1–4 and switch active TV input.
 - **Input Icon & Label (PC Mode)** — change any HDMI port's icon (`pc`, `gameconsole`, `HDMI_1`–`HDMI_4`, `settopbox`, `bluray`, `hometheater`, `streamingbox`, etc.) and custom label to enable 4:4:4 chroma & low-latency PC Mode.
 - **Per-HDMI Signal & Gaming Settings**:
@@ -72,3 +74,7 @@ GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui" -o oledcontrol.exe .
 ```bash
 go test -v -race ./internal/config/... ./internal/webos/...
 ```
+
+## References
+
+- [LG webOS TV Developer API References](https://webostv.developer.lge.com/develop/references)
