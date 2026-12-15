@@ -41,11 +41,13 @@ type Controller struct {
 	activeInput  string
 
 	// Connection & mode signals
-	hostSig         state.Signal[string]
-	statusSig       state.Signal[string]
-	readOnlySig     state.Signal[bool]
-	busySig         state.Signal[bool]
-	disconnectedSig state.Signal[bool]
+	hostSig           state.Signal[string]
+	statusSig         state.Signal[string]
+	readOnlySig       state.Signal[bool]
+	busySig           state.Signal[bool]
+	discoveringSig    state.Signal[bool]
+	disconnectedSig   state.Signal[bool]
+	connectBtnTextSig state.Signal[string]
 
 	// Selected HDMI & sidebar labels
 	selectedPortSig state.Signal[int]
@@ -98,6 +100,10 @@ func Run() error {
 
 	uiApp.SetRoot(ctrl.buildRoot(fl))
 
+	if strings.TrimSpace(cfg.TVHost) == "" {
+		ctrl.onDetectTV()
+	}
+
 	return desktop.Run(gogpuApp, uiApp)
 }
 
@@ -114,10 +120,12 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		inputsByID:          make(map[string]webos.ExternalInput),
 		hdmiSettings:        make(map[int]webos.HDMIInputSettings, 4),
 		hostSig:             state.NewSignal(cfg.TVHost),
-		statusSig:           state.NewSignal("Disconnected — enter your LG OLED C2 IP and click Connect to probe settings (read-only)."),
+		statusSig:           state.NewSignal("Disconnected — enter your LG OLED C2 IP or click Detect to find your TV."),
 		readOnlySig:         state.NewSignal(true),
 		busySig:             state.NewSignal(false),
+		discoveringSig:      state.NewSignal(false),
 		disconnectedSig:     state.NewSignal(true),
+		connectBtnTextSig:   state.NewSignal("Connect"),
 		selectedPortSig:     state.NewSignal(port),
 		portTitleSig:        state.NewSignal(fmt.Sprintf("HDMI %d", port)),
 		probeHDMITextSig:    state.NewSignal("Connect to TV to probe HDMI 1–4 settings (read-only)."),
@@ -185,22 +193,26 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 					textfield.Placeholder("TV IP (e.g. 192.168.1.10)"),
 					textfield.ValueSignal(c.hostSig),
 					textfield.PainterOpt(tfPainter),
-					textfield.OnSubmit(func(_ string) { c.onConnect() }),
+					textfield.OnSubmit(func(_ string) {
+						if !c.client.Connected() {
+							c.onConnect()
+						}
+					}),
 				),
-			).Width(210),
+			).Width(200),
 			button.New(
-				button.Text("Connect"),
+				button.Text("Detect"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.DisabledSignal(c.discoveringSig),
+				button.OnClick(c.onDetectTV),
+			),
+			button.New(
+				button.TextSignal(c.connectBtnTextSig),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
 				button.DisabledSignal(c.busySig),
-				button.OnClick(c.onConnect),
-			),
-			button.New(
-				button.Text("Disconnect"),
-				button.VariantOpt(button.Outlined),
-				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
-				button.OnClick(c.onDisconnect),
+				button.OnClick(c.onToggleConnect),
 			),
 			button.New(
 				button.Text("Probe All"),
@@ -502,10 +514,58 @@ func (c *Controller) saveConfig() {
 	}
 }
 
+func (c *Controller) onDetectTV() {
+	if c.discoveringSig.Get() {
+		return
+	}
+	c.discoveringSig.Set(true)
+	c.setStatus("Scanning local network for LG webOS TVs (SSDP)...")
+
+	go func() {
+		defer func() {
+			c.discoveringSig.Set(false)
+			c.requestRedraw()
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+
+		tvs, err := webos.DiscoverTVs(ctx, 3*time.Second)
+		if err != nil {
+			c.setStatus("TV auto-detect failed: " + err.Error())
+			return
+		}
+		if len(tvs) == 0 {
+			c.setStatus("No LG webOS TV found on network. Make sure the TV is powered on and on the same LAN.")
+			return
+		}
+
+		c.hostSig.Set(tvs[0].Host)
+		if len(tvs) == 1 {
+			c.setStatus(fmt.Sprintf("Detected %s — click Connect to probe.", tvs[0].DisplayLabel()))
+			return
+		}
+
+		labels := make([]string, len(tvs))
+		for i, tv := range tvs {
+			labels[i] = tv.DisplayLabel()
+		}
+		c.setStatus(fmt.Sprintf("Detected %d LG TVs (selected %s): %s", len(tvs), tvs[0].Host, strings.Join(labels, "; ")))
+	}()
+}
+
+func (c *Controller) onToggleConnect() {
+	if c.client.Connected() {
+		c.onDisconnect()
+		return
+	}
+	c.onConnect()
+}
+
 func (c *Controller) onConnect() {
 	host := strings.TrimSpace(c.hostSig.Get())
 	if host == "" {
-		c.setStatus("Please enter your LG OLED C2 IP address first.")
+		c.setStatus("Please enter your LG OLED C2 IP address or click Detect.")
 		return
 	}
 	if c.busySig.Get() {
@@ -513,6 +573,7 @@ func (c *Controller) onConnect() {
 	}
 
 	c.busySig.Set(true)
+	c.connectBtnTextSig.Set("Connecting...")
 	c.setStatus(fmt.Sprintf("Connecting to %s...", host))
 
 	go func() {
@@ -533,6 +594,7 @@ func (c *Controller) onConnect() {
 		})
 		if err != nil {
 			c.disconnectedSig.Set(true)
+			c.connectBtnTextSig.Set("Connect")
 			c.setStatus("Connection failed: " + err.Error())
 			return
 		}
@@ -546,6 +608,7 @@ func (c *Controller) onConnect() {
 		c.saveConfig()
 
 		c.disconnectedSig.Set(false)
+		c.connectBtnTextSig.Set("Disconnect")
 		c.setStatus(fmt.Sprintf("Connected to %s — probing all settings (read-only)...", host))
 		c.probeAllFromTV()
 	}()
@@ -554,6 +617,7 @@ func (c *Controller) onConnect() {
 func (c *Controller) onDisconnect() {
 	_ = c.client.Close()
 	c.disconnectedSig.Set(true)
+	c.connectBtnTextSig.Set("Connect")
 	c.setStatus("Disconnected.")
 }
 

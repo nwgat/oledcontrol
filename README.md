@@ -8,6 +8,7 @@ A pure-Go, zero-CGO desktop GUI built with [GoGPU](https://github.com/gogpu/gogp
 - **Read-Only Settings Probe** — safely probes all HDMI 1–4, Picture, Aspect Ratio, and AI Picture settings as read-only by default (gracefully skipping firmware-disallowed `error -1000` keys). Uncheck **Read-Only** in the top bar to unlock editing.
 - **Import / Export JSON Profiles** — save and restore all HDMI 1–4 input settings (labels, icons, signal/gaming toggles) and Picture Mode advanced options via native Windows/OS file dialogs. In Read-Only mode, Import previews settings in the UI without writing to the TV; uncheck Read-Only to apply on import.
 - **HDMI Input → Settings Layout** — select an HDMI port from the left sidebar (showing each input's TV label and active status) to view and edit its settings on the right.
+- **Auto-Detect LG TV on Network** — discovers LG webOS TVs on the LAN via SSDP (`Detect` button, and automatically on first launch when no IP is saved).
 - **LG webOS C2 SSAP Client** — connects over `wss://<tv-ip>:3001` (with automatic `ws://<tv-ip>:3000` fallback) and saves your pairing `client-key` to your user config directory.
 - **HDMI Input Switching** — select HDMI 1–4 and switch active TV input.
 - **Input Icon & Label (PC Mode)** — change any HDMI port's icon (`pc`, `gameconsole`, `HDMI_1`–`HDMI_4`, `settopbox`, `bluray`, `hometheater`, `streamingbox`, etc.) and custom label to enable 4:4:4 chroma & low-latency PC Mode.
