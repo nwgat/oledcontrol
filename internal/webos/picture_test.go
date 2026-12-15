@@ -209,3 +209,108 @@ func TestPictureSettingsReadWriteAndLunaFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestSetPictureModeAsDefault(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		categories []string
+		modes      []string
+	)
+
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				Type    string         `json:"type"`
+				ID      string         `json:"id"`
+				URI     string         `json:"uri"`
+				Payload map[string]any `json:"payload"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			if req.Type == "register" {
+				_ = conn.WriteJSON(map[string]any{
+					"type":    "registered",
+					"id":      req.ID,
+					"payload": map[string]any{"client-key": "def-key"},
+				})
+				continue
+			}
+			switch req.URI {
+			case "ssap://system.notifications/createAlert":
+				if onclose, ok := req.Payload["onclose"].(map[string]any); ok {
+					if params, ok := onclose["params"].(map[string]any); ok {
+						mu.Lock()
+						cat, _ := params["category"].(string)
+						categories = append(categories, cat)
+						if s, ok := params["settings"].(map[string]any); ok {
+							pm, _ := s["pictureMode"].(string)
+							modes = append(modes, pm)
+						}
+						mu.Unlock()
+					}
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"type":    "response",
+					"id":      req.ID,
+					"payload": map[string]any{"returnValue": true, "alertId": "a1"},
+				})
+			case "ssap://system.notifications/closeAlert":
+				_ = conn.WriteJSON(map[string]any{
+					"type":    "response",
+					"id":      req.ID,
+					"payload": map[string]any{"returnValue": true},
+				})
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient()
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	if _, err := client.Connect(ctx, wsURL, "def-key", nil); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	cases := []struct {
+		mode string
+		want string
+	}{
+		{"filmMaker", "picture$default.x.2d.sdr"},
+		{"hdrGame", "picture$default.x.2d.hdr"},
+		{"dolbyHdrCinema", "picture$default.x.2d.dolbyHdr"},
+	}
+
+	for _, tc := range cases {
+		if err := client.SetPictureModeAsDefault(ctx, tc.mode); err != nil {
+			t.Fatalf("SetPictureModeAsDefault(%s): %v", tc.mode, err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(categories) != len(cases) {
+		t.Fatalf("got %d calls, want %d", len(categories), len(cases))
+	}
+	for i, tc := range cases {
+		if categories[i] != tc.want || modes[i] != tc.mode {
+			t.Errorf("call %d = (%q, %q), want (%q, %q)", i, categories[i], modes[i], tc.want, tc.mode)
+		}
+	}
+}

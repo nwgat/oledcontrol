@@ -200,7 +200,14 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyPictureMode),
 			),
-		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
+			button.New(
+				button.Text("Set as Default"),
+				button.VariantOpt(button.Tonal),
+				button.PainterOpt(btnPainter),
+				button.DisabledFn(c.isWriteLocked),
+				button.OnClick(c.onSetPictureModeAsDefault),
+			),
+		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
 
 	brightnessCard := c.cardBox(fl,
@@ -458,6 +465,24 @@ func (c *Controller) onApplyPictureMode() {
 		}
 		c.setStatus(fmt.Sprintf("Picture mode set to %s. Re-probing...", mode))
 		c.probeAllFromTV()
+	}()
+}
+
+func (c *Controller) onSetPictureModeAsDefault() {
+	if c.isWriteLocked() {
+		return
+	}
+	mode := optionValue(webos.PictureModeOptions, c.pic.pictureModeIdx.Get())
+	dr := webos.DynamicRangeForPictureMode(mode)
+	c.setStatus(fmt.Sprintf("Setting %s as default %s picture mode on TV...", mode, strings.ToUpper(dr)))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := c.client.SetPictureModeAsDefault(ctx, mode); err != nil {
+			c.setStatus("Failed to set default picture mode: " + err.Error())
+			return
+		}
+		c.setStatus(fmt.Sprintf("Set %s as default %s picture mode on TV.", mode, strings.ToUpper(dr)))
 	}()
 }
 
