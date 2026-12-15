@@ -29,6 +29,16 @@ import (
 	"github.com/nwgat/oledcontrol/internal/webos"
 )
 
+type dropdownBinding struct {
+	widget *dropdown.Widget
+	sig    state.Signal[int]
+}
+
+type textfieldBinding struct {
+	widget *textfield.Widget
+	sig    state.Signal[string]
+}
+
 // Controller owns the LG webOS client, persisted config, and reactive UI signals.
 type Controller struct {
 	mu           sync.Mutex
@@ -39,6 +49,10 @@ type Controller struct {
 	inputsByID   map[string]webos.ExternalInput
 	hdmiSettings map[int]webos.HDMIInputSettings
 	activeInput  string
+
+	// Widget sync registries (gogpu/ui dropdown caches selectedIndex internally).
+	dropdowns  []dropdownBinding
+	textfields []textfieldBinding
 
 	// Connection & mode signals
 	hostSig           state.Signal[string]
@@ -176,6 +190,43 @@ func (c *Controller) selectedPort() int {
 	return p
 }
 
+func (c *Controller) registerDropdown(w *dropdown.Widget, sig state.Signal[int]) *dropdown.Widget {
+	c.mu.Lock()
+	c.dropdowns = append(c.dropdowns, dropdownBinding{widget: w, sig: sig})
+	c.mu.Unlock()
+	return w
+}
+
+func (c *Controller) registerTextField(w *textfield.Widget, sig state.Signal[string]) *textfield.Widget {
+	c.mu.Lock()
+	c.textfields = append(c.textfields, textfieldBinding{widget: w, sig: sig})
+	c.mu.Unlock()
+	return w
+}
+
+// syncWidgetsFromSignals pushes current signal values into dropdown and
+// textfield widgets whose internal state is cached rather than read live on Draw.
+func (c *Controller) syncWidgetsFromSignals() {
+	c.mu.Lock()
+	dds := append([]dropdownBinding(nil), c.dropdowns...)
+	tfs := append([]textfieldBinding(nil), c.textfields...)
+	c.mu.Unlock()
+
+	for _, b := range dds {
+		if b.widget != nil {
+			b.widget.SetSelectedIndex(b.sig.Get())
+		}
+	}
+	for _, b := range tfs {
+		if b.widget != nil {
+			if want := b.sig.Get(); b.widget.Text() != want {
+				b.widget.SetText(want)
+			}
+		}
+	}
+	c.requestRedraw()
+}
+
 func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
 	tfPainter := fluent.TextFieldPainter{Theme: fl}
@@ -189,15 +240,18 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 				Bold().
 				Color(fl.Colors.OnSurface),
 			primitives.Box(
-				textfield.New(
-					textfield.Placeholder("TV IP (e.g. 192.168.1.10)"),
-					textfield.ValueSignal(c.hostSig),
-					textfield.PainterOpt(tfPainter),
-					textfield.OnSubmit(func(_ string) {
-						if !c.client.Connected() {
-							c.onConnect()
-						}
-					}),
+				c.registerTextField(
+					textfield.New(
+						textfield.Placeholder("TV IP (e.g. 192.168.1.10)"),
+						textfield.ValueSignal(c.hostSig),
+						textfield.PainterOpt(tfPainter),
+						textfield.OnSubmit(func(_ string) {
+							if !c.client.Connected() {
+								c.onConnect()
+							}
+						}),
+					),
+					c.hostSig,
 				),
 			).Width(200),
 			button.New(
@@ -389,25 +443,31 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 			Color(fl.Colors.OnSurfaceSecond),
 		primitives.HBox(
 			primitives.Box(
-				dropdown.New(
-					dropdown.Items(iconLabels...),
-					dropdown.SelectedSignal(c.iconIdxSig),
-					dropdown.DisabledFn(c.isWriteLocked),
-					dropdown.PainterOpt(ddPainter),
-					dropdown.OnChange(func(index int, _ string) {
-						if index >= 0 && index < len(webos.InputIconPresets) {
-							c.labelSig.Set(webos.InputIconPresets[index].DefaultLabel)
-							c.requestRedraw()
-						}
-					}),
+				c.registerDropdown(
+					dropdown.New(
+						dropdown.Items(iconLabels...),
+						dropdown.SelectedSignal(c.iconIdxSig),
+						dropdown.DisabledFn(c.isWriteLocked),
+						dropdown.PainterOpt(ddPainter),
+						dropdown.OnChange(func(index int, _ string) {
+							if index >= 0 && index < len(webos.InputIconPresets) {
+								c.labelSig.Set(webos.InputIconPresets[index].DefaultLabel)
+								c.syncWidgetsFromSignals()
+							}
+						}),
+					),
+					c.iconIdxSig,
 				),
 			).Width(250),
 			primitives.Box(
-				textfield.New(
-					textfield.Placeholder("Custom input label"),
-					textfield.ValueSignal(c.labelSig),
-					textfield.DisabledFn(c.isWriteLocked),
-					textfield.PainterOpt(tfPainter),
+				c.registerTextField(
+					textfield.New(
+						textfield.Placeholder("Custom input label"),
+						textfield.ValueSignal(c.labelSig),
+						textfield.DisabledFn(c.isWriteLocked),
+						textfield.PainterOpt(tfPainter),
+					),
+					c.labelSig,
 				),
 			).Width(240),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
@@ -541,6 +601,7 @@ func (c *Controller) onDetectTV() {
 		}
 
 		c.hostSig.Set(tvs[0].Host)
+		c.syncWidgetsFromSignals()
 		if len(tvs) == 1 {
 			c.setStatus(fmt.Sprintf("Detected %s — click Connect to probe.", tvs[0].DisplayLabel()))
 			return
@@ -738,6 +799,7 @@ func (c *Controller) syncSelectedPortUI(port int) {
 			boolText(hs.GameOptimizer), boolText(hs.InstantGameResponse), boolText(hs.FreeSyncOLED))
 	}
 	c.probeHDMITextSig.Set(b.String())
+	c.syncWidgetsFromSignals()
 }
 
 func (c *Controller) updateProbeReadout(res webos.ProbeResult) {

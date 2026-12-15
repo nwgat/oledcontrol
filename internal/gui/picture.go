@@ -23,7 +23,8 @@ import (
 // pictureSignals holds reactive signals for all LG OLED C2 picture settings.
 type pictureSignals struct {
 	// Picture Mode
-	pictureModeIdx state.Signal[int]
+	pictureModeIdx  state.Signal[int]
+	currentModeText state.Signal[string]
 
 	// Brightness
 	backlight       state.Signal[float32]
@@ -70,6 +71,7 @@ type pictureSignals struct {
 func newPictureSignals(ps webos.PictureSettings) pictureSignals {
 	return pictureSignals{
 		pictureModeIdx:  state.NewSignal(optionIndex(webos.PictureModeOptions, ps.PictureMode)),
+		currentModeText: state.NewSignal("Current on TV: —"),
 		backlight:       state.NewSignal(float32(ps.Backlight)),
 		contrast:        state.NewSignal(float32(ps.Contrast)),
 		brightness:      state.NewSignal(float32(ps.Brightness)),
@@ -108,6 +110,7 @@ func newPictureSignals(ps webos.PictureSettings) pictureSignals {
 
 func (p *pictureSignals) applyFrom(ps webos.PictureSettings) {
 	p.pictureModeIdx.Set(optionIndex(webos.PictureModeOptions, ps.PictureMode))
+	p.currentModeText.Set(formatPictureModeStatus(ps.PictureMode))
 	p.backlight.Set(float32(ps.Backlight))
 	p.contrast.Set(float32(ps.Contrast))
 	p.brightness.Set(float32(ps.Brightness))
@@ -191,6 +194,10 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 
 	modeCard := c.cardBox(fl,
 		c.sectionTitle(fl, "Picture Mode"),
+		primitives.Text("").
+			ContentSignal(c.pic.currentModeText).
+			FontSize(12).
+			Color(fl.Colors.OnSurfaceSecond),
 		primitives.HBox(
 			c.enumDropdown(fl, webos.PictureModeOptions, c.pic.pictureModeIdx, 300),
 			button.New(
@@ -415,13 +422,29 @@ func (c *Controller) enumDropdown(fl *fluent.Theme, opts []webos.EnumOption, sig
 		labels[i] = o.Label
 	}
 	return primitives.Box(
-		dropdown.New(
-			dropdown.Items(labels...),
-			dropdown.SelectedSignal(sig),
-			dropdown.DisabledFn(c.isWriteLocked),
-			dropdown.PainterOpt(fluent.DropdownPainter{Theme: fl}),
+		c.registerDropdown(
+			dropdown.New(
+				dropdown.Items(labels...),
+				dropdown.SelectedSignal(sig),
+				dropdown.DisabledFn(c.isWriteLocked),
+				dropdown.PainterOpt(fluent.DropdownPainter{Theme: fl}),
+			),
+			sig,
 		),
 	).Width(width)
+}
+
+func formatPictureModeStatus(mode string) string {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return "Current on TV: —"
+	}
+	for _, o := range webos.PictureModeOptions {
+		if strings.EqualFold(o.Value, mode) {
+			return fmt.Sprintf("Current on TV: %s (%s)", o.Label, mode)
+		}
+	}
+	return fmt.Sprintf("Current on TV: %s", mode)
 }
 
 func optionIndex(opts []webos.EnumOption, value string) int {
