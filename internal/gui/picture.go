@@ -239,6 +239,7 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 	)
 
 	content := primitives.VBox(modeCard, brightnessCard).
+		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
 		Background(fl.Colors.Surface)
@@ -283,6 +284,7 @@ func (c *Controller) buildColorTab(fl *fluent.Theme) widget.Widget {
 	)
 
 	content := primitives.VBox(colorCard).
+		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
 		Background(fl.Colors.Surface)
@@ -367,6 +369,7 @@ func (c *Controller) buildClarityAndAITab(fl *fluent.Theme) widget.Widget {
 	)
 
 	content := primitives.VBox(clarityCard, aspectAICard).
+		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
 		Background(fl.Colors.Surface)

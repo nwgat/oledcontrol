@@ -252,18 +252,18 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 
 	rightPane := primitives.VBox(
 		detailHeader,
-		primitives.Box(tabs).Width(730).Height(590),
-	).Width(730).Background(fl.Colors.Surface)
+		primitives.Expanded(tabs),
+	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
 
 	body := primitives.HBox(
 		sidebar,
-		rightPane,
-	).Background(fl.Colors.Surface)
+		primitives.Expanded(rightPane),
+	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
 
 	return primitives.VBox(
 		topBar,
-		body,
-	).Background(fl.Colors.Surface)
+		primitives.Expanded(body),
+	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
 }
 
 func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
@@ -281,14 +281,12 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 
 	for port := 1; port <= 4; port++ {
 		p := port
-		btn := primitives.Box(
-			button.New(
-				button.TextSignal(c.hdmiLabels[p-1]),
-				button.VariantOpt(button.Tonal),
-				button.PainterOpt(btnPainter),
-				button.OnClick(func() { c.onSelectPort(p) }),
-			),
-		).Width(210)
+		btn := button.New(
+			button.TextSignal(c.hdmiLabels[p-1]),
+			button.VariantOpt(button.Tonal),
+			button.PainterOpt(btnPainter),
+			button.OnClick(func() { c.onSelectPort(p) }),
+		)
 		children = append(children, btn)
 	}
 
@@ -301,12 +299,12 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onSwitchInput),
 			),
-		).Width(210).PaddingTop(12),
+		).CrossAlign(primitives.CrossAxisStretch).PaddingTop(12),
 	)
 
 	return primitives.VBox(children...).
-		Width(250).
-		Height(640).
+		Width(260).
+		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(10).
 		Background(fl.Colors.SurfaceSecondary).
@@ -339,6 +337,7 @@ func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
 	)
 
 	content := primitives.VBox(hdmiCard, pictureCard, skippedCard).
+		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
 		Background(fl.Colors.Surface)
@@ -455,6 +454,7 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 	)
 
 	content := primitives.VBox(deviceInfoCard, hdmiCard).
+		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
 		Background(fl.Colors.Surface)
@@ -464,7 +464,6 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 
 func (c *Controller) cardBox(fl *fluent.Theme, children ...widget.Widget) *primitives.BoxWidget {
 	return primitives.VBox(children...).
-		Width(680).
 		Padding(16).
 		Gap(12).
 		Background(fl.Colors.SurfaceSecondary).
