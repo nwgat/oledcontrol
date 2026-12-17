@@ -180,8 +180,13 @@ func (tv *mockTV) handleRequest(conn *websocket.Conn, id, uri string, payload ma
 					if lunaURI == "luna://com.webos.settingsservice/setSystemSettings" {
 						if s, ok := params["settings"].(map[string]any); ok {
 							for k, v := range s {
-								if sv, ok := v.(string); ok {
-									tv.settings[k] = sv
+								switch val := v.(type) {
+								case string:
+									tv.settings[k] = val
+								case map[string]any:
+									for subK, subV := range val {
+										tv.settings[k+"."+subK] = FormatSettingValue(subV)
+									}
 								}
 							}
 						}
@@ -267,7 +272,7 @@ func TestClientConnectAndInputControls(t *testing.T) {
 	if tv.deviceIcon != "pc.png" || tv.deviceLabel != "PC" {
 		t.Errorf("device info = (%q, %q), want (pc.png, PC)", tv.deviceIcon, tv.deviceLabel)
 	}
-	if tv.settings["hdmiPcMode_hdmi1"] != "on" || tv.settings["uhdDeepColorHDMI1"] != "on" {
+	if tv.settings["hdmiPcMode.hdmi1"] != "true" || tv.settings["gameMode.hdmi1"] != "on" || tv.settings["uhdDeepColorHDMI1"] != "on" {
 		t.Errorf("unexpected updated settings: %+v", tv.settings)
 	}
 }
@@ -293,19 +298,22 @@ func TestClientLunaAlertFallbackOn401(t *testing.T) {
 
 	err := client.SetHDMIInputSettings(ctx, HDMIInputSettings{
 		Port:                1,
-		UHDDeepColor:        true,
+		UHDDeepColor:        false,
 		HDMIPCMode:          true,
-		GameOptimizer:       true,
+		GameOptimizer:       false,
 		InstantGameResponse: true,
 		FreeSyncOLED:        true,
 	})
 	if err != nil {
 		t.Fatalf("SetHDMIInputSettings with Luna fallback: %v", err)
 	}
-	if tv.settings["freesyncOLEDHDMI1"] != "on" {
-		t.Errorf("freesyncOLEDHDMI1 = %q, want on", tv.settings["freesyncOLEDHDMI1"])
+	if tv.settings["freesyncOLEDHDMI1"] != "on" || tv.settings["freesync"] != "on" {
+		t.Errorf("expected freesyncOLEDHDMI1 and freesync on, got: %+v", tv.settings)
 	}
-	if len(tv.lunaCalls) != 2 {
-		t.Errorf("expected 2 luna fallback calls, got %d: %v", len(tv.lunaCalls), tv.lunaCalls)
+	if tv.settings["uhdDeepColorHDMI1"] != "on" || tv.settings["gameMode.hdmi1"] != "on" {
+		t.Errorf("expected FreeSync to auto-enable uhdDeepColorHDMI1 and gameMode.hdmi1, got: %+v", tv.settings)
+	}
+	if len(tv.lunaCalls) < 3 {
+		t.Errorf("expected at least 3 luna calls, got %d: %v", len(tv.lunaCalls), tv.lunaCalls)
 	}
 }
