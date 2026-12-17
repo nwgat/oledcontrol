@@ -191,6 +191,9 @@ func (p *pictureSignals) snapshot() webos.PictureSettings {
 func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
+	autoMode := func() { c.scheduleAutoApply("mode", 80*time.Millisecond, c.onApplyPictureMode) }
+	autoBrightnessSlider := func() { c.scheduleAutoApply("brightness", 250*time.Millisecond, c.onApplyBrightness) }
+	autoBrightnessInstant := func() { c.scheduleAutoApply("brightness", 80*time.Millisecond, c.onApplyBrightness) }
 
 	modeCard := c.cardBox(fl,
 		c.sectionTitle(fl, "Picture Mode"),
@@ -199,7 +202,7 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 			FontSize(12).
 			Color(fl.Colors.OnSurfaceSecond),
 		primitives.HBox(
-			c.enumDropdown(fl, webos.PictureModeOptions, c.pic.pictureModeIdx, 300),
+			c.enumDropdown(fl, webos.PictureModeOptions, c.pic.pictureModeIdx, 300, autoMode),
 			button.New(
 				button.Text("Apply Mode"),
 				button.VariantOpt(button.Filled),
@@ -212,20 +215,21 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 
 	brightnessCard := c.cardBox(fl,
 		c.sectionTitle(fl, "Brightness — Advanced Settings"),
-		c.sliderRow(fl, "OLED Pixel Brightness", c.pic.backlight, 0, 100),
-		c.sliderRow(fl, "Adjust Contrast", c.pic.contrast, 0, 100),
-		c.sliderRow(fl, "Screen Brightness (Black Level)", c.pic.brightness, 0, 100),
-		c.dropdownRow(fl, "Auto Dynamic Contrast", webos.OffLowMedHighOptions, c.pic.dynamicContrast),
-		c.dropdownRow(fl, "HDR Dynamic Tone Mapping", webos.HDRToneMappingOptions, c.pic.hdrToneMapping),
-		c.dropdownRow(fl, "Peak Brightness", webos.OffLowMedHighOptions, c.pic.peakBrightness),
-		c.dropdownRow(fl, "Gamma (Adjust Brightness)", webos.GammaOptions, c.pic.gamma),
-		c.dropdownRow(fl, "Video Range / Black Level", webos.BlackLevelOptions, c.pic.blackLevel),
-		c.dropdownRow(fl, "Energy Saving", webos.EnergySavingOptions, c.pic.energySaving),
+		c.sliderRow(fl, "OLED Pixel Brightness", c.pic.backlight, 0, 100, autoBrightnessSlider),
+		c.sliderRow(fl, "Adjust Contrast", c.pic.contrast, 0, 100, autoBrightnessSlider),
+		c.sliderRow(fl, "Screen Brightness (Black Level)", c.pic.brightness, 0, 100, autoBrightnessSlider),
+		c.dropdownRow(fl, "Auto Dynamic Contrast", webos.OffLowMedHighOptions, c.pic.dynamicContrast, autoBrightnessInstant),
+		c.dropdownRow(fl, "HDR Dynamic Tone Mapping", webos.HDRToneMappingOptions, c.pic.hdrToneMapping, autoBrightnessInstant),
+		c.dropdownRow(fl, "Peak Brightness", webos.OffLowMedHighOptions, c.pic.peakBrightness, autoBrightnessInstant),
+		c.dropdownRow(fl, "Gamma (Adjust Brightness)", webos.GammaOptions, c.pic.gamma, autoBrightnessInstant),
+		c.dropdownRow(fl, "Video Range / Black Level", webos.BlackLevelOptions, c.pic.blackLevel, autoBrightnessInstant),
+		c.dropdownRow(fl, "Energy Saving", webos.EnergySavingOptions, c.pic.energySaving, autoBrightnessInstant),
 		checkbox.New(
 			checkbox.LabelOpt("Motion Eye Care"),
 			checkbox.CheckedSignal(c.pic.motionEyeCare),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoBrightnessInstant() }),
 		),
 		primitives.HBox(
 			button.New(
@@ -257,20 +261,23 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 func (c *Controller) buildColorTab(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
+	autoColorSlider := func() { c.scheduleAutoApply("color", 250*time.Millisecond, c.onApplyColor) }
+	autoColorInstant := func() { c.scheduleAutoApply("color", 80*time.Millisecond, c.onApplyColor) }
 
 	colorCard := c.cardBox(fl,
 		c.sectionTitle(fl, "Color & White Balance"),
-		c.sliderRow(fl, "Color Depth", c.pic.color, 0, 100),
-		c.sliderRow(fl, "Tint (Red -50 / Green +50)", c.pic.tint, -50, 50),
-		c.dropdownRow(fl, "Color Gamut", webos.ColorGamutOptions, c.pic.colorGamut),
-		c.dropdownRow(fl, "Dynamic Color", webos.OffLowMedHighOptions, c.pic.dynamicColor),
-		c.sliderRow(fl, "Color Temp (Warm -50 / Cool +50)", c.pic.colorTemp, -50, 50),
-		c.dropdownRow(fl, "White Balance Preset", webos.WhiteBalancePresetOptions, c.pic.wbPreset),
+		c.sliderRow(fl, "Color Depth", c.pic.color, 0, 100, autoColorSlider),
+		c.sliderRow(fl, "Tint (Red -50 / Green +50)", c.pic.tint, -50, 50, autoColorSlider),
+		c.dropdownRow(fl, "Color Gamut", webos.ColorGamutOptions, c.pic.colorGamut, autoColorInstant),
+		c.dropdownRow(fl, "Dynamic Color", webos.OffLowMedHighOptions, c.pic.dynamicColor, autoColorInstant),
+		c.sliderRow(fl, "Color Temp (Warm -50 / Cool +50)", c.pic.colorTemp, -50, 50, autoColorSlider),
+		c.dropdownRow(fl, "White Balance Preset", webos.WhiteBalancePresetOptions, c.pic.wbPreset, autoColorInstant),
 		checkbox.New(
 			checkbox.LabelOpt("Reduce Blue Light (Eye Comfort Mode)"),
 			checkbox.CheckedSignal(c.pic.eyeComfortMode),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoColorInstant() }),
 		),
 		primitives.HBox(
 			button.New(
@@ -302,29 +309,34 @@ func (c *Controller) buildColorTab(fl *fluent.Theme) widget.Widget {
 func (c *Controller) buildClarityAndAITab(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
+	autoClaritySlider := func() { c.scheduleAutoApply("clarity", 250*time.Millisecond, c.onApplyClarity) }
+	autoClarityInstant := func() { c.scheduleAutoApply("clarity", 80*time.Millisecond, c.onApplyClarity) }
+	autoAspectAI := func() { c.scheduleAutoApply("aspect_ai", 80*time.Millisecond, c.onApplyAspectAndAI) }
 
 	clarityCard := c.cardBox(fl,
 		c.sectionTitle(fl, "Clarity & TruMotion"),
-		c.sliderRow(fl, "Adjust Sharpness", c.pic.sharpness, 0, 50),
-		c.dropdownRow(fl, "Super Resolution", webos.OffLowMedHighOptions, c.pic.superResolution),
-		c.dropdownRow(fl, "Noise Reduction", webos.NoiseReductionOptions, c.pic.noiseReduction),
-		c.dropdownRow(fl, "MPEG Noise Reduction", webos.NoiseReductionOptions, c.pic.mpegNoiseRed),
-		c.dropdownRow(fl, "Smooth Gradation", webos.OffLowMedHighOptions, c.pic.smoothGradation),
+		c.sliderRow(fl, "Adjust Sharpness", c.pic.sharpness, 0, 50, autoClaritySlider),
+		c.dropdownRow(fl, "Super Resolution", webos.OffLowMedHighOptions, c.pic.superResolution, autoClarityInstant),
+		c.dropdownRow(fl, "Noise Reduction", webos.NoiseReductionOptions, c.pic.noiseReduction, autoClarityInstant),
+		c.dropdownRow(fl, "MPEG Noise Reduction", webos.NoiseReductionOptions, c.pic.mpegNoiseRed, autoClarityInstant),
+		c.dropdownRow(fl, "Smooth Gradation", webos.OffLowMedHighOptions, c.pic.smoothGradation, autoClarityInstant),
 		checkbox.New(
 			checkbox.LabelOpt("Cinema Screen (Real Cinema)"),
 			checkbox.CheckedSignal(c.pic.realCinema),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoClarityInstant() }),
 		),
-		c.dropdownRow(fl, "TruMotion", webos.TruMotionModeOptions, c.pic.truMotionMode),
-		c.sliderRow(fl, "TruMotion De-Judder", c.pic.truMotionJudder, 0, 10),
-		c.sliderRow(fl, "TruMotion De-Blur", c.pic.truMotionBlur, 0, 10),
-		c.dropdownRow(fl, "OLED Motion Pro (BFI)", webos.OffLowMedHighOptions, c.pic.motionProOLED),
+		c.dropdownRow(fl, "TruMotion", webos.TruMotionModeOptions, c.pic.truMotionMode, autoClarityInstant),
+		c.sliderRow(fl, "TruMotion De-Judder", c.pic.truMotionJudder, 0, 10, autoClaritySlider),
+		c.sliderRow(fl, "TruMotion De-Blur", c.pic.truMotionBlur, 0, 10, autoClaritySlider),
+		c.dropdownRow(fl, "OLED Motion Pro (BFI)", webos.OffLowMedHighOptions, c.pic.motionProOLED, autoClarityInstant),
 		checkbox.New(
 			checkbox.LabelOpt("Dolby Vision Precision Detail"),
 			checkbox.CheckedSignal(c.pic.dolbyPrecision),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoClarityInstant() }),
 		),
 		button.New(
 			button.Text("Apply Clarity & Motion"),
@@ -337,25 +349,28 @@ func (c *Controller) buildClarityAndAITab(fl *fluent.Theme) widget.Widget {
 
 	aspectAICard := c.cardBox(fl,
 		c.sectionTitle(fl, "Aspect Ratio & AI Picture"),
-		c.dropdownRow(fl, "Aspect Ratio", webos.AspectRatioOptions, c.pic.aspectRatio),
-		c.dropdownRow(fl, "Just Scan", webos.JustScanOptions, c.pic.justScan),
+		c.dropdownRow(fl, "Aspect Ratio", webos.AspectRatioOptions, c.pic.aspectRatio, autoAspectAI),
+		c.dropdownRow(fl, "Just Scan", webos.JustScanOptions, c.pic.justScan, autoAspectAI),
 		checkbox.New(
 			checkbox.LabelOpt("AI Picture Pro"),
 			checkbox.CheckedSignal(c.pic.aiPicture),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoAspectAI() }),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("AI Brightness Settings"),
 			checkbox.CheckedSignal(c.pic.aiBrightness),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoAspectAI() }),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("AI Genre Selection"),
 			checkbox.CheckedSignal(c.pic.aiGenre),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) { autoAspectAI() }),
 		),
 		primitives.HBox(
 			button.New(
@@ -384,7 +399,7 @@ func (c *Controller) buildClarityAndAITab(fl *fluent.Theme) widget.Widget {
 	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
 }
 
-func (c *Controller) sliderRow(fl *fluent.Theme, label string, sig state.Signal[float32], minVal, maxVal float32) widget.Widget {
+func (c *Controller) sliderRow(fl *fluent.Theme, label string, sig state.Signal[float32], minVal, maxVal float32, onAutoApply func()) widget.Widget {
 	return primitives.HBox(
 		primitives.Box(
 			primitives.Text(label).FontSize(13).Color(fl.Colors.OnSurface),
@@ -397,6 +412,11 @@ func (c *Controller) sliderRow(fl *fluent.Theme, label string, sig state.Signal[
 				slider.ValueSignal(sig),
 				slider.DisabledFn(c.isWriteLocked),
 				slider.PainterOpt(fluent.SliderPainter{Theme: fl}),
+				slider.OnChange(func(_ float32) {
+					if onAutoApply != nil {
+						onAutoApply()
+					}
+				}),
 			),
 		).Width(300),
 		primitives.Box(
@@ -407,16 +427,16 @@ func (c *Controller) sliderRow(fl *fluent.Theme, label string, sig state.Signal[
 	).Gap(12).CrossAlign(primitives.CrossAxisCenter)
 }
 
-func (c *Controller) dropdownRow(fl *fluent.Theme, label string, opts []webos.EnumOption, sig state.Signal[int]) widget.Widget {
+func (c *Controller) dropdownRow(fl *fluent.Theme, label string, opts []webos.EnumOption, sig state.Signal[int], onAutoApply func()) widget.Widget {
 	return primitives.HBox(
 		primitives.Box(
 			primitives.Text(label).FontSize(13).Color(fl.Colors.OnSurface),
 		).Width(230),
-		c.enumDropdown(fl, opts, sig, 270),
+		c.enumDropdown(fl, opts, sig, 270, onAutoApply),
 	).Gap(12).CrossAlign(primitives.CrossAxisCenter)
 }
 
-func (c *Controller) enumDropdown(fl *fluent.Theme, opts []webos.EnumOption, sig state.Signal[int], width float32) widget.Widget {
+func (c *Controller) enumDropdown(fl *fluent.Theme, opts []webos.EnumOption, sig state.Signal[int], width float32, onAutoApply func()) widget.Widget {
 	labels := make([]string, len(opts))
 	for i, o := range opts {
 		labels[i] = o.Label
@@ -428,6 +448,11 @@ func (c *Controller) enumDropdown(fl *fluent.Theme, opts []webos.EnumOption, sig
 				dropdown.SelectedSignal(sig),
 				dropdown.DisabledFn(c.isWriteLocked),
 				dropdown.PainterOpt(fluent.DropdownPainter{Theme: fl}),
+				dropdown.OnChange(func(_ int, _ string) {
+					if onAutoApply != nil {
+						onAutoApply()
+					}
+				}),
 			),
 			sig,
 		),
