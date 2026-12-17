@@ -15,6 +15,7 @@ import (
 	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/core/checkbox"
 	"github.com/gogpu/ui/core/dropdown"
+	"github.com/gogpu/ui/core/listview"
 	"github.com/gogpu/ui/core/scrollview"
 	"github.com/gogpu/ui/core/tabview"
 	"github.com/gogpu/ui/core/textfield"
@@ -37,6 +38,13 @@ type dropdownBinding struct {
 type textfieldBinding struct {
 	widget *textfield.Widget
 	sig    state.Signal[string]
+}
+
+type probeRow struct {
+	Category  string
+	Key       string
+	Value     string
+	Supported bool
 }
 
 // Controller owns the LG webOS client, persisted config, and reactive UI signals.
@@ -68,10 +76,13 @@ type Controller struct {
 	portTitleSig    state.Signal[string]
 	hdmiLabels      [4]state.Signal[string]
 
-	// Read-only probe summary text
-	probeHDMITextSig    state.Signal[string]
-	probePictureTextSig state.Signal[string]
-	probeSkippedTextSig state.Signal[string]
+	// Read-only probe list state
+	allProbeRows      []probeRow
+	filteredProbeRows []probeRow
+	probeListView     *listview.Widget
+	probeFilterSig    state.Signal[string]
+	probeCountSig     state.Signal[int]
+	probeSummarySig   state.Signal[string]
 
 	// Selected HDMI editable signals
 	iconIdxSig         state.Signal[int]
@@ -127,32 +138,32 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		port = 1
 	}
 	ctrl := &Controller{
-		client:              webos.NewClient(),
-		cfg:                 cfg,
-		cfgPath:             cfgPath,
-		gogpuApp:            gogpuApp,
-		inputsByID:          make(map[string]webos.ExternalInput),
-		hdmiSettings:        make(map[int]webos.HDMIInputSettings, 4),
-		hostSig:             state.NewSignal(cfg.TVHost),
-		statusSig:           state.NewSignal("Disconnected — enter your LG OLED C2 IP or click Detect to find your TV."),
-		readOnlySig:         state.NewSignal(true),
-		busySig:             state.NewSignal(false),
-		discoveringSig:      state.NewSignal(false),
-		disconnectedSig:     state.NewSignal(true),
-		connectBtnTextSig:   state.NewSignal("Connect"),
-		selectedPortSig:     state.NewSignal(port),
-		portTitleSig:        state.NewSignal(fmt.Sprintf("HDMI %d", port)),
-		probeHDMITextSig:    state.NewSignal("Connect to TV to probe HDMI 1–4 settings (read-only)."),
-		probePictureTextSig: state.NewSignal("Connect to TV to probe Picture Mode and Advanced Options (read-only)."),
-		probeSkippedTextSig: state.NewSignal("None."),
-		iconIdxSig:          state.NewSignal(0),
-		labelSig:            state.NewSignal("PC"),
-		deepColorSig:        state.NewSignal(true),
-		pcModeSig:           state.NewSignal(false),
-		gameOptimizerSig:    state.NewSignal(false),
-		instantGameRespSig:  state.NewSignal(false),
-		freeSyncSig:         state.NewSignal(false),
-		pic:                 newPictureSignals(webos.DefaultPictureSettings()),
+		client:             webos.NewClient(),
+		cfg:                cfg,
+		cfgPath:            cfgPath,
+		gogpuApp:           gogpuApp,
+		inputsByID:         make(map[string]webos.ExternalInput),
+		hdmiSettings:       make(map[int]webos.HDMIInputSettings, 4),
+		hostSig:            state.NewSignal(cfg.TVHost),
+		statusSig:          state.NewSignal("Disconnected — enter your LG OLED C2 IP or click Detect to find your TV."),
+		readOnlySig:        state.NewSignal(true),
+		busySig:            state.NewSignal(false),
+		discoveringSig:     state.NewSignal(false),
+		disconnectedSig:    state.NewSignal(true),
+		connectBtnTextSig:  state.NewSignal("Connect"),
+		selectedPortSig:    state.NewSignal(port),
+		portTitleSig:       state.NewSignal(fmt.Sprintf("HDMI %d", port)),
+		probeFilterSig:     state.NewSignal(""),
+		probeCountSig:      state.NewSignal(0),
+		probeSummarySig:    state.NewSignal("Connect to TV to probe all settings (read-only)."),
+		iconIdxSig:         state.NewSignal(0),
+		labelSig:           state.NewSignal("PC"),
+		deepColorSig:       state.NewSignal(true),
+		pcModeSig:          state.NewSignal(false),
+		gameOptimizerSig:   state.NewSignal(false),
+		instantGameRespSig: state.NewSignal(false),
+		freeSyncSig:        state.NewSignal(false),
+		pic:                newPictureSignals(webos.DefaultPictureSettings()),
 	}
 	for i := 0; i < 4; i++ {
 		ctrl.hdmiLabels[i] = state.NewSignal(fmt.Sprintf("HDMI %d", i+1))
@@ -392,37 +403,85 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 }
 
 func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
-	hdmiCard := c.cardBox(fl,
-		c.sectionTitle(fl, "Selected HDMI Input (Probed Read-Only)"),
-		primitives.Text("").
-			ContentSignal(c.probeHDMITextSig).
-			FontSize(12).
-			Color(fl.Colors.OnSurface),
-	)
+	tfPainter := fluent.TextFieldPainter{Theme: fl}
 
-	pictureCard := c.cardBox(fl,
-		c.sectionTitle(fl, "Picture, Aspect Ratio & AI Settings (Probed Read-Only)"),
+	filterBar := primitives.HBox(
+		primitives.Box(
+			textfield.New(
+				textfield.Placeholder("Filter probed settings (e.g. hdmi, picture, hdr, skipped)..."),
+				textfield.ValueSignal(c.probeFilterSig),
+				textfield.PainterOpt(tfPainter),
+				textfield.OnChange(func(query string) {
+					c.applyProbeFilter(query)
+				}),
+			),
+		).Width(360),
 		primitives.Text("").
-			ContentSignal(c.probePictureTextSig).
-			FontSize(12).
-			Color(fl.Colors.OnSurface),
-	)
-
-	skippedCard := c.cardBox(fl,
-		c.sectionTitle(fl, "Keys Not Allowed by TV Firmware (Skipped)"),
-		primitives.Text("").
-			ContentSignal(c.probeSkippedTextSig).
+			ContentSignal(c.probeSummarySig).
 			FontSize(12).
 			Color(fl.Colors.OnSurfaceSecond),
+	).Gap(12).CrossAlign(primitives.CrossAxisCenter)
+
+	headerRow := primitives.HBox(
+		primitives.Box(
+			primitives.Text("Category").FontSize(12).Bold().Color(fl.Colors.OnSurfaceSecond),
+		).Width(110),
+		primitives.Box(
+			primitives.Text("Setting / Key").FontSize(12).Bold().Color(fl.Colors.OnSurfaceSecond),
+		).Width(250),
+		primitives.Expanded(
+			primitives.Text("Value").FontSize(12).Bold().Color(fl.Colors.OnSurfaceSecond),
+		),
+	).PaddingXY(12, 8).Gap(10).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
+
+	lv := listview.New(
+		listview.ItemCountSignal(c.probeCountSig),
+		listview.FixedItemHeight(32),
+		listview.SelectionModeOpt(listview.SelectionSingle),
+		listview.Divider(true),
+		listview.BuildItem(func(ctx listview.ItemContext) widget.Widget {
+			c.mu.Lock()
+			var row probeRow
+			if ctx.Index >= 0 && ctx.Index < len(c.filteredProbeRows) {
+				row = c.filteredProbeRows[ctx.Index]
+			}
+			c.mu.Unlock()
+
+			catColor := fl.Colors.Accent
+			valColor := fl.Colors.OnSurface
+			if !row.Supported {
+				catColor = fl.Colors.OnSurfaceSecond
+				valColor = fl.Colors.OnSurfaceSecond
+			}
+
+			return primitives.HBox(
+				primitives.Box(
+					primitives.Text(row.Category).FontSize(12).Bold().Color(catColor),
+				).Width(110),
+				primitives.Box(
+					primitives.Text(row.Key).FontSize(12).Color(fl.Colors.OnSurface),
+				).Width(250),
+				primitives.Expanded(
+					primitives.Text(row.Value).FontSize(12).Color(valColor),
+				),
+			).PaddingXY(12, 6).Gap(10).CrossAlign(primitives.CrossAxisCenter)
+		}),
 	)
 
-	content := primitives.VBox(hdmiCard, pictureCard, skippedCard).
-		CrossAlign(primitives.CrossAxisStretch).
-		Padding(16).
-		Gap(14).
-		Background(fl.Colors.Surface)
+	c.mu.Lock()
+	c.probeListView = lv
+	c.mu.Unlock()
 
-	return scrollview.New(content, scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}))
+	listFrame := primitives.Box(lv).
+		Rounded(6).
+		Background(fl.Colors.SurfaceSecondary).
+		BorderStyle(1, fl.Colors.StrokeDefault)
+
+	return primitives.VBox(
+		filterBar,
+		headerRow,
+		primitives.Expanded(listFrame),
+	).CrossAlign(primitives.CrossAxisStretch).Padding(16).Gap(8).Background(fl.Colors.Surface)
 }
 
 func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
@@ -788,39 +847,88 @@ func (c *Controller) syncSelectedPortUI(port int) {
 		c.freeSyncSig.Set(hs.FreeSyncOLED)
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "Input ID: %s\n", id)
-	if hasExt {
-		fmt.Fprintf(&b, "Label: %s   |   Icon: %s   |   Connected: %v\n", ext.Label, ext.Icon, ext.Connected)
-	}
-	if hasHS {
-		fmt.Fprintf(&b, "HDMI Deep Color: %s   |   HDMI PC Mode: %s\n", boolText(hs.UHDDeepColor), boolText(hs.HDMIPCMode))
-		fmt.Fprintf(&b, "Game Optimizer: %s   |   Instant Game Response (VRR): %s   |   FreeSync: %s",
-			boolText(hs.GameOptimizer), boolText(hs.InstantGameResponse), boolText(hs.FreeSyncOLED))
-	}
-	c.probeHDMITextSig.Set(b.String())
 	c.syncWidgetsFromSignals()
 }
 
 func (c *Controller) updateProbeReadout(res webos.ProbeResult) {
-	var picLines []string
-	for _, e := range res.Entries {
-		if !e.Supported || e.Category == "other" {
-			continue
+	rows := make([]probeRow, 0, len(res.ExternalInputs)+len(res.Entries)+2)
+
+	rows = append(rows, probeRow{
+		Category:  "tv",
+		Key:       "activeInput",
+		Value:     valueOrDash(res.ActiveInput),
+		Supported: true,
+	})
+
+	for _, ext := range res.ExternalInputs {
+		connText := "disconnected"
+		if ext.Connected {
+			connText = "connected"
 		}
-		picLines = append(picLines, fmt.Sprintf("[%s] %s = %s", e.Category, e.Key, e.Value))
-	}
-	if len(picLines) == 0 {
-		c.probePictureTextSig.Set("No picture settings returned by TV.")
-	} else {
-		c.probePictureTextSig.Set(strings.Join(picLines, "\n"))
+		rows = append(rows, probeRow{
+			Category:  "input",
+			Key:       ext.ID,
+			Value:     fmt.Sprintf("%s  (icon: %s, %s)", ext.Label, ext.Icon, connText),
+			Supported: true,
+		})
 	}
 
-	if len(res.Unsupported) == 0 {
-		c.probeSkippedTextSig.Set("None — all probed keys were accepted by the TV.")
-	} else {
-		c.probeSkippedTextSig.Set(strings.Join(res.Unsupported, ", "))
+	// Supported settings first, then firmware-skipped keys at the bottom.
+	var skipped []probeRow
+	for _, e := range res.Entries {
+		r := probeRow{
+			Category:  e.Category,
+			Key:       e.Key,
+			Value:     e.Value,
+			Supported: e.Supported,
+		}
+		if e.Supported {
+			rows = append(rows, r)
+		} else {
+			r.Category = "skipped"
+			r.Key = e.Category + "." + e.Key
+			skipped = append(skipped, r)
+		}
 	}
+	rows = append(rows, skipped...)
+
+	c.mu.Lock()
+	c.allProbeRows = rows
+	c.mu.Unlock()
+
+	c.applyProbeFilter(c.probeFilterSig.Get())
+}
+
+func (c *Controller) applyProbeFilter(query string) {
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	c.mu.Lock()
+	total := len(c.allProbeRows)
+	filtered := make([]probeRow, 0, total)
+	for _, r := range c.allProbeRows {
+		if q == "" ||
+			strings.Contains(strings.ToLower(r.Category), q) ||
+			strings.Contains(strings.ToLower(r.Key), q) ||
+			strings.Contains(strings.ToLower(r.Value), q) {
+			filtered = append(filtered, r)
+		}
+	}
+	c.filteredProbeRows = filtered
+	lv := c.probeListView
+	c.mu.Unlock()
+
+	c.probeCountSig.Set(len(filtered))
+	if total == 0 {
+		c.probeSummarySig.Set("Connect to TV to probe all settings (read-only).")
+	} else if q == "" {
+		c.probeSummarySig.Set(fmt.Sprintf("Showing all %d probed items", total))
+	} else {
+		c.probeSummarySig.Set(fmt.Sprintf("Showing %d of %d probed items", len(filtered), total))
+	}
+	if lv != nil {
+		lv.InvalidateData()
+	}
+	c.requestRedraw()
 }
 
 func (c *Controller) onSwitchInput() {
@@ -1104,13 +1212,6 @@ func (c *Controller) onImportProfile() {
 		c.setStatus(fmt.Sprintf("Imported and applied %s to TV.", filepath.Base(path)))
 		c.probeAllFromTV()
 	}()
-}
-
-func boolText(v bool) string {
-	if v {
-		return "ON"
-	}
-	return "OFF"
 }
 
 func valueOrDash(s string) string {
