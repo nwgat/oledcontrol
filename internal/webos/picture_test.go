@@ -209,3 +209,102 @@ func TestPictureSettingsReadWriteAndLunaFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestSetPictureSettingsForMode(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		categories []string
+		backlights []float64
+	)
+
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req struct {
+				Type    string         `json:"type"`
+				ID      string         `json:"id"`
+				URI     string         `json:"uri"`
+				Payload map[string]any `json:"payload"`
+			}
+			if err := json.Unmarshal(data, &req); err != nil {
+				continue
+			}
+			if req.Type == "register" {
+				_ = conn.WriteJSON(map[string]any{
+					"type":    "registered",
+					"id":      req.ID,
+					"payload": map[string]any{"client-key": "mode-key"},
+				})
+				continue
+			}
+			switch req.URI {
+			case "ssap://system.notifications/createAlert":
+				if onclose, ok := req.Payload["onclose"].(map[string]any); ok {
+					if params, ok := onclose["params"].(map[string]any); ok {
+						mu.Lock()
+						cat, _ := params["category"].(string)
+						categories = append(categories, cat)
+						if s, ok := params["settings"].(map[string]any); ok {
+							if bl, ok := s["backlight"].(float64); ok {
+								backlights = append(backlights, bl)
+							}
+						}
+						mu.Unlock()
+					}
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"type":    "response",
+					"id":      req.ID,
+					"payload": map[string]any{"returnValue": true, "alertId": "a1"},
+				})
+			case "ssap://system.notifications/closeAlert":
+				_ = conn.WriteJSON(map[string]any{
+					"type":    "response",
+					"id":      req.ID,
+					"payload": map[string]any{"returnValue": true},
+				})
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient()
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	if _, err := client.Connect(ctx, wsURL, "mode-key", nil); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	ps := DefaultPictureSettings()
+	ps.Backlight = 77
+	if err := client.SetPictureSettingsForMode(ctx, "filmMaker", "hdmi2", ps); err != nil {
+		t.Fatalf("SetPictureSettingsForMode(filmMaker): %v", err)
+	}
+	ps.Backlight = 100
+	if err := client.SetPictureSettingsForMode(ctx, "hdrGame", "hdmi1_pc", ps); err != nil {
+		t.Fatalf("SetPictureSettingsForMode(hdrGame): %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(categories) != 2 || categories[0] != "picture$hdmi2.filmMaker.2d.x" || categories[1] != "picture$hdmi1_pc.hdrGame.2d.x" {
+		t.Fatalf("unexpected categories: %v", categories)
+	}
+	if len(backlights) != 2 || backlights[0] != 77 || backlights[1] != 100 {
+		t.Fatalf("unexpected backlights: %v", backlights)
+	}
+}

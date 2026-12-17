@@ -48,6 +48,35 @@ type probeRow struct {
 	Supported bool
 }
 
+type presetTargetMode struct {
+	Value string
+	Label string
+}
+
+var presetTargetModes = []presetTargetMode{
+	// SDR modes
+	{Value: "game", Label: "Game (SDR)"},
+	{Value: "filmMaker", Label: "Filmmaker (SDR)"},
+	{Value: "cinema", Label: "Cinema (SDR)"},
+	{Value: "expert1", Label: "ISF Bright (SDR)"},
+	{Value: "expert2", Label: "ISF Dark (SDR)"},
+	{Value: "normal", Label: "Standard (SDR)"},
+	{Value: "vivid", Label: "Vivid (SDR)"},
+	{Value: "eco", Label: "Eco (SDR)"},
+	{Value: "sports", Label: "Sports (SDR)"},
+	// HDR modes
+	{Value: "hdrGame", Label: "Game (HDR)"},
+	{Value: "hdrFilmMaker", Label: "Filmmaker (HDR)"},
+	{Value: "hdrCinema", Label: "Cinema (HDR)"},
+	{Value: "hdrCinemaBright", Label: "Cinema Home (HDR)"},
+	{Value: "hdrStandard", Label: "Standard (HDR)"},
+	{Value: "hdrVivid", Label: "Vivid (HDR)"},
+	// Dolby Vision modes
+	{Value: "dolbyHdrGame", Label: "Game (DV)"},
+	{Value: "dolbyHdrCinema", Label: "Cinema (DV)"},
+	{Value: "dolbyHdrCinemaBright", Label: "Cinema Home (DV)"},
+}
+
 // Controller owns the LG webOS client, persisted config, and reactive UI signals.
 type Controller struct {
 	mu              sync.Mutex
@@ -95,6 +124,7 @@ type Controller struct {
 	presetIdxSig       state.Signal[int]
 	presetNameSig      state.Signal[string]
 	presetRangeSig     state.Signal[string]
+	presetModeSigs     map[string]state.Signal[bool]
 	iconIdxSig         state.Signal[int]
 	labelSig           state.Signal[string]
 	deepColorSig       state.Signal[bool]
@@ -147,11 +177,10 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 	if port < 1 || port > 4 {
 		port = 1
 	}
-	if len(cfg.Presets) == 0 {
-		cfg.Presets = config.DefaultPresets()
-	}
+	initialPresetIdx := -1
 	initialPresetName := ""
 	if len(cfg.Presets) > 0 {
+		initialPresetIdx = 0
 		initialPresetName = cfg.Presets[0].Name
 	}
 	ctrl := &Controller{
@@ -175,9 +204,10 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		probeFilterSig:     state.NewSignal(""),
 		probeSummarySig:    state.NewSignal("Connect to TV to probe all settings (read-only)."),
 		presetNamesSig:     state.NewSignal(presetNames(cfg.Presets)),
-		presetIdxSig:       state.NewSignal(0),
+		presetIdxSig:       state.NewSignal(initialPresetIdx),
 		presetNameSig:      state.NewSignal(initialPresetName),
 		presetRangeSig:     state.NewSignal("sdr"),
+		presetModeSigs:     make(map[string]state.Signal[bool], len(presetTargetModes)),
 		iconIdxSig:         state.NewSignal(0),
 		labelSig:           state.NewSignal("PC"),
 		deepColorSig:       state.NewSignal(true),
@@ -186,6 +216,9 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		instantGameRespSig: state.NewSignal(false),
 		freeSyncSig:        state.NewSignal(false),
 		pic:                newPictureSignals(webos.DefaultPictureSettings()),
+	}
+	for _, m := range presetTargetModes {
+		ctrl.presetModeSigs[m.Value] = state.NewSignal(false)
 	}
 	for i := 0; i < 4; i++ {
 		ctrl.hdmiLabels[i] = state.NewSignal(fmt.Sprintf("HDMI %d", i+1))
@@ -523,17 +556,43 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
 	ddPainter := fluent.DropdownPainter{Theme: fl}
 
+	hasNoPresets := func() bool {
+		return len(c.presetNamesSig.Get()) == 0
+	}
+
+	// Build a clean 3-column grid of target picture mode checkboxes.
+	modeRows := make([]widget.Widget, 0, (len(presetTargetModes)+2)/3)
+	for i := 0; i < len(presetTargetModes); i += 3 {
+		var rowCells []widget.Widget
+		for j := i; j < i+3 && j < len(presetTargetModes); j++ {
+			m := presetTargetModes[j]
+			sig := c.presetModeSigs[m.Value]
+			rowCells = append(rowCells,
+				primitives.Box(
+					checkbox.New(
+						checkbox.LabelOpt(m.Label),
+						checkbox.CheckedSignal(sig),
+						checkbox.PainterOpt(cbPainter),
+					),
+				).Width(185),
+			)
+		}
+		modeRows = append(modeRows, primitives.HBox(rowCells...).Gap(8).CrossAlign(primitives.CrossAxisCenter))
+	}
+
 	presetsCard := c.cardBox(fl,
-		c.sectionTitle(fl, "Presets (Input + SDR / HDR Picture)"),
-		primitives.Text("Each preset stores HDMI input settings plus separate SDR & HDR Brightness, Color, and Clarity/AI settings.").
+		c.sectionTitle(fl, "Saved Presets (Input + SDR / HDR Picture)"),
+		primitives.Text("Save your settings as a preset, then optionally check picture modes below to apply your preset to all selected modes.").
 			FontSize(12).
 			Color(fl.Colors.OnSurfaceSecond),
 		primitives.HBox(
 			primitives.Box(
 				c.registerDropdown(
 					dropdown.New(
+						dropdown.Placeholder("No saved presets yet"),
 						dropdown.ItemsSignal(c.presetNamesSig),
 						dropdown.SelectedSignal(c.presetIdxSig),
+						dropdown.DisabledFn(hasNoPresets),
 						dropdown.PainterOpt(ddPainter),
 						dropdown.OnChange(func(index int, _ string) {
 							c.onSelectPreset(index)
@@ -545,7 +604,7 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 			primitives.Box(
 				c.registerTextField(
 					textfield.New(
-						textfield.Placeholder("Preset name (edit or type new)"),
+						textfield.Placeholder("Preset name (e.g. My PC)"),
 						textfield.ValueSignal(c.presetNameSig),
 						textfield.PainterOpt(tfPainter),
 					),
@@ -554,7 +613,7 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 			).Width(240),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
 		primitives.HBox(
-			primitives.Text("Range:").FontSize(13).Bold().Color(fl.Colors.OnSurface),
+			primitives.Text("Edit Range:").FontSize(13).Bold().Color(fl.Colors.OnSurface),
 			radio.NewGroup(
 				radio.Items(
 					radio.ItemDef{Value: "sdr", Label: "SDR"},
@@ -568,12 +627,17 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 				}),
 			),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
+		primitives.Text("Target Picture Modes (leave unchecked to apply to current mode only):").
+			FontSize(12).
+			Bold().
+			Color(fl.Colors.OnSurface),
+		primitives.VBox(modeRows...).Gap(6),
 		primitives.HBox(
 			button.New(
 				button.Text("Apply Preset"),
 				button.VariantOpt(button.Filled),
 				button.PainterOpt(btnPainter),
-				button.DisabledFn(c.isWriteLocked),
+				button.DisabledFn(func() bool { return c.isWriteLocked() || hasNoPresets() }),
 				button.OnClick(c.onApplyPreset),
 			),
 			button.New(
@@ -586,7 +650,14 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 				button.Text("Delete Preset"),
 				button.VariantOpt(button.Outlined),
 				button.PainterOpt(btnPainter),
+				button.DisabledFn(hasNoPresets),
 				button.OnClick(c.onDeletePreset),
+			),
+			button.New(
+				button.Text("Clear Modes"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onClearTargetModes),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
@@ -1321,30 +1392,50 @@ func (c *Controller) onDeletePreset() {
 	idx := c.presetIdxSig.Get()
 
 	c.mu.Lock()
-	if len(c.cfg.Presets) <= 1 {
-		c.mu.Unlock()
-		c.setStatus("Cannot delete the last remaining preset.")
-		return
-	}
 	if idx < 0 || idx >= len(c.cfg.Presets) {
 		c.mu.Unlock()
 		return
 	}
 	removedName := c.cfg.Presets[idx].Name
 	c.cfg.DeletePreset(idx)
-	if idx >= len(c.cfg.Presets) {
-		idx = len(c.cfg.Presets) - 1
+	nextIdx := idx
+	nextName := ""
+	if len(c.cfg.Presets) == 0 {
+		nextIdx = -1
+	} else {
+		if nextIdx >= len(c.cfg.Presets) {
+			nextIdx = len(c.cfg.Presets) - 1
+		}
+		nextName = c.cfg.Presets[nextIdx].Name
 	}
 	names := presetNames(c.cfg.Presets)
-	nextName := c.cfg.Presets[idx].Name
 	c.mu.Unlock()
 
 	c.saveConfig()
 	c.presetNamesSig.Set(names)
-	c.presetIdxSig.Set(idx)
+	c.presetIdxSig.Set(nextIdx)
 	c.presetNameSig.Set(nextName)
 	c.syncWidgetsFromSignals()
 	c.setStatus(fmt.Sprintf("Deleted preset %q.", removedName))
+}
+
+func (c *Controller) onClearTargetModes() {
+	for _, m := range presetTargetModes {
+		if sig, ok := c.presetModeSigs[m.Value]; ok {
+			sig.Set(false)
+		}
+	}
+	c.setStatus("Cleared target picture mode selection.")
+}
+
+func (c *Controller) selectedTargetModes() []string {
+	var modes []string
+	for _, m := range presetTargetModes {
+		if sig, ok := c.presetModeSigs[m.Value]; ok && sig.Get() {
+			modes = append(modes, m.Value)
+		}
+	}
+	return modes
 }
 
 func (c *Controller) onApplyPreset() {
@@ -1361,15 +1452,20 @@ func (c *Controller) onApplyPreset() {
 		rangeVal = "sdr"
 	}
 	p := c.currentInputPreset(c.presetNameSig.Get())
-	picSettings := p.PictureForRange(rangeVal)
+	targetModes := c.selectedTargetModes()
 	presetLabel := p.Name
 	if presetLabel == "" {
 		presetLabel = "Selected Preset"
 	}
 
-	c.setStatus(fmt.Sprintf("Applying preset %q (%s) to %s (Input + Brightness/Color/Clarity/AI)...", presetLabel, strings.ToUpper(rangeVal), inputID))
+	if len(targetModes) > 0 {
+		c.setStatus(fmt.Sprintf("Applying preset %q to %d picture mode(s) on %s...", presetLabel, len(targetModes), inputID))
+	} else {
+		c.setStatus(fmt.Sprintf("Applying preset %q (%s) to %s (Input + Brightness/Color/Clarity/AI)...", presetLabel, strings.ToUpper(rangeVal), inputID))
+	}
+
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		if p.Icon != "" || p.Label != "" {
@@ -1389,12 +1485,47 @@ func (c *Controller) onApplyPreset() {
 			c.setStatus("Failed to apply preset HDMI settings: " + err.Error())
 			return
 		}
-		if err := c.client.SetAllPictureSettings(ctx, picSettings); err != nil {
-			c.setStatus("Applied HDMI settings, but failed to apply picture settings: " + err.Error())
+
+		if len(targetModes) == 0 {
+			picSettings := p.PictureForRange(rangeVal)
+			if err := c.client.SetAllPictureSettings(ctx, picSettings); err != nil {
+				c.setStatus("Applied HDMI settings, but failed to apply picture settings: " + err.Error())
+				return
+			}
+			c.setStatus(fmt.Sprintf("Applied preset %q (%s) to %s.", presetLabel, strings.ToUpper(rangeVal), inputID))
+			c.probeAllFromTV()
 			return
 		}
 
-		c.setStatus(fmt.Sprintf("Applied preset %q (%s) to %s.", presetLabel, strings.ToUpper(rangeVal), inputID))
+		// Apply preset picture settings to every checked picture mode on this HDMI port.
+		tvInputs := []string{fmt.Sprintf("hdmi%d", port)}
+		if p.HDMIPCMode || strings.EqualFold(webos.IconName(p.Icon), "pc") {
+			tvInputs = append(tvInputs, fmt.Sprintf("hdmi%d_pc", port))
+		}
+
+		sdrPic := p.PictureForRange("sdr")
+		hdrPic := p.PictureForRange("hdr")
+		for _, mode := range targetModes {
+			modePic := sdrPic
+			lower := strings.ToLower(mode)
+			if strings.HasPrefix(lower, "hdr") || strings.HasPrefix(lower, "dolby") {
+				modePic = hdrPic
+			}
+			for _, tvIn := range tvInputs {
+				if err := c.client.SetPictureSettingsForMode(ctx, mode, tvIn, modePic); err != nil {
+					c.setStatus(fmt.Sprintf("Failed applying preset to %s (%s): %v", mode, tvIn, err))
+					return
+				}
+			}
+		}
+
+		// Also apply Aspect Ratio & AI Picture from the active range.
+		if err := c.client.SetAspectAndAISettings(ctx, p.PictureForRange(rangeVal)); err != nil {
+			c.setStatus("Applied mode picture settings, but failed Aspect/AI: " + err.Error())
+			return
+		}
+
+		c.setStatus(fmt.Sprintf("Applied preset %q to %d mode(s) on %s (%s).", presetLabel, len(targetModes), inputID, strings.Join(targetModes, ", ")))
 		c.probeAllFromTV()
 	}()
 }
