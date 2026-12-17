@@ -16,6 +16,7 @@ import (
 	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/core/checkbox"
 	"github.com/gogpu/ui/core/dropdown"
+	"github.com/gogpu/ui/core/radio"
 	"github.com/gogpu/ui/core/scrollview"
 	"github.com/gogpu/ui/core/tabview"
 	"github.com/gogpu/ui/core/textfield"
@@ -93,6 +94,7 @@ type Controller struct {
 	presetNamesSig     state.Signal[[]string]
 	presetIdxSig       state.Signal[int]
 	presetNameSig      state.Signal[string]
+	presetRangeSig     state.Signal[string]
 	iconIdxSig         state.Signal[int]
 	labelSig           state.Signal[string]
 	deepColorSig       state.Signal[bool]
@@ -175,6 +177,7 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		presetNamesSig:     state.NewSignal(presetNames(cfg.Presets)),
 		presetIdxSig:       state.NewSignal(0),
 		presetNameSig:      state.NewSignal(initialPresetName),
+		presetRangeSig:     state.NewSignal("sdr"),
 		iconIdxSig:         state.NewSignal(0),
 		labelSig:           state.NewSignal("PC"),
 		deepColorSig:       state.NewSignal(true),
@@ -521,8 +524,8 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 	ddPainter := fluent.DropdownPainter{Theme: fl}
 
 	presetsCard := c.cardBox(fl,
-		c.sectionTitle(fl, "Presets"),
-		primitives.Text("Select a preset to load its settings below, edit any controls or name, then Apply or Save.").
+		c.sectionTitle(fl, "Presets (Input + SDR / HDR Picture)"),
+		primitives.Text("Each preset stores HDMI input settings plus separate SDR & HDR Brightness, Color, and Clarity/AI settings.").
 			FontSize(12).
 			Color(fl.Colors.OnSurfaceSecond),
 		primitives.HBox(
@@ -549,6 +552,21 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 					c.presetNameSig,
 				),
 			).Width(240),
+		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
+		primitives.HBox(
+			primitives.Text("Range:").FontSize(13).Bold().Color(fl.Colors.OnSurface),
+			radio.NewGroup(
+				radio.Items(
+					radio.ItemDef{Value: "sdr", Label: "SDR"},
+					radio.ItemDef{Value: "hdr", Label: "HDR"},
+				),
+				radio.SelectedSignal(c.presetRangeSig),
+				radio.DirectionOpt(radio.Horizontal),
+				radio.GroupPainter(fluent.RadioPainter{Theme: fl}),
+				radio.OnChange(func(val string) {
+					c.onSelectPresetRange(val)
+				}),
+			),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
 		primitives.HBox(
 			button.New(
@@ -1176,6 +1194,17 @@ func (c *Controller) onSelectPreset(index int) {
 	if c.syncingUI.Load() {
 		return
 	}
+	c.loadPresetIntoUI(index, c.presetRangeSig.Get())
+}
+
+func (c *Controller) onSelectPresetRange(rangeVal string) {
+	if c.syncingUI.Load() {
+		return
+	}
+	c.loadPresetIntoUI(c.presetIdxSig.Get(), rangeVal)
+}
+
+func (c *Controller) loadPresetIntoUI(index int, rangeVal string) {
 	c.mu.Lock()
 	if index < 0 || index >= len(c.cfg.Presets) {
 		c.mu.Unlock()
@@ -1183,6 +1212,10 @@ func (c *Controller) onSelectPreset(index int) {
 	}
 	p := c.cfg.Presets[index]
 	c.mu.Unlock()
+
+	if !strings.EqualFold(rangeVal, "hdr") {
+		rangeVal = "sdr"
+	}
 
 	c.presetNameSig.Set(p.Name)
 	if p.Label != "" {
@@ -1197,19 +1230,44 @@ func (c *Controller) onSelectPreset(index int) {
 			}
 		}
 	}
-	if p.PictureMode != "" {
-		c.pic.pictureModeIdx.Set(optionIndex(webos.PictureModeOptions, p.PictureMode))
-	}
 	c.deepColorSig.Set(p.UHDDeepColor)
 	c.pcModeSig.Set(p.HDMIPCMode)
 	c.gameOptimizerSig.Set(p.GameOptimizer)
 	c.instantGameRespSig.Set(p.InstantGameResponse)
 	c.freeSyncSig.Set(p.FreeSyncOLED)
+
+	// Load full SDR or HDR Brightness, Color, Clarity/AI, and Picture Mode into all tabs.
+	c.pic.applyFrom(p.PictureForRange(rangeVal))
 	c.syncWidgetsFromSignals()
-	c.setStatus(fmt.Sprintf("Loaded preset %q — edit any setting or click Apply Preset.", p.Name))
+	c.setStatus(fmt.Sprintf("Loaded preset %q (%s) into Input, Brightness, Color, and Clarity/AI tabs.", p.Name, strings.ToUpper(rangeVal)))
 }
 
 func (c *Controller) currentInputPreset(name string) config.InputPreset {
+	name = strings.TrimSpace(name)
+	rangeVal := c.presetRangeSig.Get()
+	if !strings.EqualFold(rangeVal, "hdr") {
+		rangeVal = "sdr"
+	}
+
+	// Preserve the other dynamic range (SDR or HDR) from an existing preset with
+	// the same name (or the currently selected preset) when saving.
+	var base config.InputPreset
+	c.mu.Lock()
+	found := false
+	for _, existing := range c.cfg.Presets {
+		if strings.EqualFold(existing.Name, name) {
+			base = existing
+			found = true
+			break
+		}
+	}
+	if !found {
+		if idx := c.presetIdxSig.Get(); idx >= 0 && idx < len(c.cfg.Presets) {
+			base = c.cfg.Presets[idx]
+		}
+	}
+	c.mu.Unlock()
+
 	idx := c.iconIdxSig.Get()
 	icon := "pc"
 	if idx >= 0 && idx < len(webos.InputIconPresets) {
@@ -1219,17 +1277,17 @@ func (c *Controller) currentInputPreset(name string) config.InputPreset {
 	if label == "" && idx >= 0 && idx < len(webos.InputIconPresets) {
 		label = webos.InputIconPresets[idx].DefaultLabel
 	}
-	return config.InputPreset{
-		Name:                strings.TrimSpace(name),
-		Icon:                icon,
-		Label:               label,
-		PictureMode:         optionValue(webos.PictureModeOptions, c.pic.pictureModeIdx.Get()),
-		UHDDeepColor:        c.deepColorSig.Get(),
-		HDMIPCMode:          c.pcModeSig.Get(),
-		GameOptimizer:       c.gameOptimizerSig.Get(),
-		InstantGameResponse: c.instantGameRespSig.Get(),
-		FreeSyncOLED:        c.freeSyncSig.Get(),
-	}
+
+	base.Name = name
+	base.Icon = icon
+	base.Label = label
+	base.UHDDeepColor = c.deepColorSig.Get()
+	base.HDMIPCMode = c.pcModeSig.Get()
+	base.GameOptimizer = c.gameOptimizerSig.Get()
+	base.InstantGameResponse = c.instantGameRespSig.Get()
+	base.FreeSyncOLED = c.freeSyncSig.Get()
+	base.SetPictureForRange(rangeVal, c.pic.snapshot())
+	return base
 }
 
 func (c *Controller) onSavePreset() {
@@ -1237,6 +1295,10 @@ func (c *Controller) onSavePreset() {
 	if name == "" {
 		c.setStatus("Enter a preset name before saving.")
 		return
+	}
+	rangeVal := strings.ToUpper(c.presetRangeSig.Get())
+	if rangeVal != "HDR" {
+		rangeVal = "SDR"
 	}
 	p := c.currentInputPreset(name)
 
@@ -1252,7 +1314,7 @@ func (c *Controller) onSavePreset() {
 	c.presetNamesSig.Set(names)
 	c.presetIdxSig.Set(idx)
 	c.syncWidgetsFromSignals()
-	c.setStatus(fmt.Sprintf("Saved preset %q.", p.Name))
+	c.setStatus(fmt.Sprintf("Saved %s settings for preset %q (Input + Brightness/Color/Clarity/AI).", rangeVal, p.Name))
 }
 
 func (c *Controller) onDeletePreset() {
@@ -1294,15 +1356,20 @@ func (c *Controller) onApplyPreset() {
 	if err != nil {
 		return
 	}
+	rangeVal := c.presetRangeSig.Get()
+	if !strings.EqualFold(rangeVal, "hdr") {
+		rangeVal = "sdr"
+	}
 	p := c.currentInputPreset(c.presetNameSig.Get())
+	picSettings := p.PictureForRange(rangeVal)
 	presetLabel := p.Name
 	if presetLabel == "" {
 		presetLabel = "Selected Preset"
 	}
 
-	c.setStatus(fmt.Sprintf("Applying preset %q to %s...", presetLabel, inputID))
+	c.setStatus(fmt.Sprintf("Applying preset %q (%s) to %s (Input + Brightness/Color/Clarity/AI)...", presetLabel, strings.ToUpper(rangeVal), inputID))
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
 		if p.Icon != "" || p.Label != "" {
@@ -1322,14 +1389,12 @@ func (c *Controller) onApplyPreset() {
 			c.setStatus("Failed to apply preset HDMI settings: " + err.Error())
 			return
 		}
-		if p.PictureMode != "" {
-			if err := c.client.SetPictureMode(ctx, p.PictureMode); err != nil {
-				c.setStatus("Applied HDMI settings, but failed to set picture mode: " + err.Error())
-				return
-			}
+		if err := c.client.SetAllPictureSettings(ctx, picSettings); err != nil {
+			c.setStatus("Applied HDMI settings, but failed to apply picture settings: " + err.Error())
+			return
 		}
 
-		c.setStatus(fmt.Sprintf("Applied preset %q to %s.", presetLabel, inputID))
+		c.setStatus(fmt.Sprintf("Applied preset %q (%s) to %s.", presetLabel, strings.ToUpper(rangeVal), inputID))
 		c.probeAllFromTV()
 	}()
 }
