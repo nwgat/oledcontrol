@@ -49,16 +49,18 @@ type probeRow struct {
 
 // Controller owns the LG webOS client, persisted config, and reactive UI signals.
 type Controller struct {
-	mu             sync.Mutex
-	client         *webos.Client
-	cfg            config.Config
-	cfgPath        string
-	gogpuApp       *gogpu.App
-	inputsByID     map[string]webos.ExternalInput
-	hdmiSettings   map[int]webos.HDMIInputSettings
-	activeInput    string
-	syncingUI      atomic.Bool
-	debounceTimers map[string]*time.Timer
+	mu              sync.Mutex
+	client          *webos.Client
+	cfg             config.Config
+	cfgPath         string
+	gogpuApp        *gogpu.App
+	inputsByID      map[string]webos.ExternalInput
+	hdmiSettings    map[int]webos.HDMIInputSettings
+	activeInput     string
+	syncingUI       atomic.Bool
+	debounceTimers  map[string]*time.Timer
+	lastPortClick   int
+	lastPortClickAt time.Time
 
 	// Widget sync registries (gogpu/ui dropdown caches selectedIndex internally).
 	dropdowns  []dropdownBinding
@@ -409,7 +411,7 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 			FontSize(14).
 			Bold().
 			Color(fl.Colors.OnSurface),
-		primitives.Text("Select an input to view its settings.").
+		primitives.Text("Click to view · Double-click to switch TV.").
 			FontSize(11).
 			Color(fl.Colors.OnSurfaceSecond),
 	}
@@ -424,18 +426,6 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 		)
 		children = append(children, btn)
 	}
-
-	children = append(children,
-		primitives.Box(
-			button.New(
-				button.Text("Switch TV to Selected"),
-				button.VariantOpt(button.Filled),
-				button.PainterOpt(btnPainter),
-				button.DisabledFn(c.isWriteLocked),
-				button.OnClick(c.onSwitchInput),
-			),
-		).CrossAlign(primitives.CrossAxisStretch).PaddingTop(12),
-	)
 
 	return primitives.VBox(children...).
 		Width(260).
@@ -794,15 +784,31 @@ func (c *Controller) onSelectPort(port int) {
 	if port < 1 || port > 4 {
 		return
 	}
-	c.selectedPortSig.Set(port)
 
+	now := time.Now()
 	c.mu.Lock()
+	isDoubleClick := c.lastPortClick == port && now.Sub(c.lastPortClickAt) <= 450*time.Millisecond
+	if isDoubleClick {
+		c.lastPortClick = 0
+		c.lastPortClickAt = time.Time{}
+	} else {
+		c.lastPortClick = port
+		c.lastPortClickAt = now
+	}
 	c.cfg.SelectedHDMI = port
 	c.mu.Unlock()
-	c.saveConfig()
 
+	c.selectedPortSig.Set(port)
+	c.saveConfig()
 	c.syncSelectedPortUI(port)
-	c.requestRedraw()
+
+	if isDoubleClick && c.client.Connected() {
+		if c.readOnlySig.Get() {
+			c.setStatus("Read-Only mode — uncheck Read-Only to switch TV input.")
+			return
+		}
+		c.onSwitchInput()
+	}
 }
 
 func (c *Controller) probeAllFromTV() {
