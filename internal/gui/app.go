@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/gogpu/gg/gpu" // enable GPU SDF acceleration
@@ -48,14 +49,16 @@ type probeRow struct {
 
 // Controller owns the LG webOS client, persisted config, and reactive UI signals.
 type Controller struct {
-	mu           sync.Mutex
-	client       *webos.Client
-	cfg          config.Config
-	cfgPath      string
-	gogpuApp     *gogpu.App
-	inputsByID   map[string]webos.ExternalInput
-	hdmiSettings map[int]webos.HDMIInputSettings
-	activeInput  string
+	mu             sync.Mutex
+	client         *webos.Client
+	cfg            config.Config
+	cfgPath        string
+	gogpuApp       *gogpu.App
+	inputsByID     map[string]webos.ExternalInput
+	hdmiSettings   map[int]webos.HDMIInputSettings
+	activeInput    string
+	syncingUI      atomic.Bool
+	debounceTimers map[string]*time.Timer
 
 	// Widget sync registries (gogpu/ui dropdown caches selectedIndex internally).
 	dropdowns  []dropdownBinding
@@ -65,6 +68,7 @@ type Controller struct {
 	hostSig           state.Signal[string]
 	statusSig         state.Signal[string]
 	readOnlySig       state.Signal[bool]
+	autoApplySig      state.Signal[bool]
 	busySig           state.Signal[bool]
 	discoveringSig    state.Signal[bool]
 	disconnectedSig   state.Signal[bool]
@@ -142,9 +146,11 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		gogpuApp:           gogpuApp,
 		inputsByID:         make(map[string]webos.ExternalInput),
 		hdmiSettings:       make(map[int]webos.HDMIInputSettings, 4),
+		debounceTimers:     make(map[string]*time.Timer),
 		hostSig:            state.NewSignal(cfg.TVHost),
 		statusSig:          state.NewSignal("Disconnected — enter your LG OLED C2 IP or click Detect to find your TV."),
 		readOnlySig:        state.NewSignal(true),
+		autoApplySig:       state.NewSignal(false),
 		busySig:            state.NewSignal(false),
 		discoveringSig:     state.NewSignal(false),
 		disconnectedSig:    state.NewSignal(true),
@@ -170,6 +176,12 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 
 // Close disconnects the TV client cleanly.
 func (c *Controller) Close() {
+	c.mu.Lock()
+	for k, t := range c.debounceTimers {
+		t.Stop()
+		delete(c.debounceTimers, k)
+	}
+	c.mu.Unlock()
 	if c.client != nil {
 		_ = c.client.Close()
 	}
@@ -198,6 +210,25 @@ func (c *Controller) selectedPort() int {
 	return p
 }
 
+// scheduleAutoApply triggers fn after delay when "Apply Instantly" is enabled,
+// the app is connected & unlocked, and we are not currently syncing UI from TV.
+// Repeated calls for the same section reset the debounce timer.
+func (c *Controller) scheduleAutoApply(section string, delay time.Duration, fn func()) {
+	if !c.autoApplySig.Get() || c.isWriteLocked() || c.syncingUI.Load() {
+		return
+	}
+	c.mu.Lock()
+	if prev, ok := c.debounceTimers[section]; ok {
+		prev.Stop()
+	}
+	c.debounceTimers[section] = time.AfterFunc(delay, func() {
+		if c.autoApplySig.Get() && !c.isWriteLocked() && !c.syncingUI.Load() {
+			fn()
+		}
+	})
+	c.mu.Unlock()
+}
+
 func (c *Controller) registerDropdown(w *dropdown.Widget, sig state.Signal[int]) *dropdown.Widget {
 	c.mu.Lock()
 	c.dropdowns = append(c.dropdowns, dropdownBinding{widget: w, sig: sig})
@@ -215,6 +246,9 @@ func (c *Controller) registerTextField(w *textfield.Widget, sig state.Signal[str
 // syncWidgetsFromSignals pushes current signal values into dropdown and
 // textfield widgets whose internal state is cached rather than read live on Draw.
 func (c *Controller) syncWidgetsFromSignals() {
+	c.syncingUI.Store(true)
+	defer c.syncingUI.Store(false)
+
 	c.mu.Lock()
 	dds := append([]dropdownBinding(nil), c.dropdowns...)
 	tfs := append([]textfieldBinding(nil), c.textfields...)
@@ -304,6 +338,19 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 						c.setStatus("Read-Only mode enabled — writes are locked.")
 					} else {
 						c.setStatus("Edit mode enabled — Apply buttons unlocked.")
+					}
+				}),
+			),
+			checkbox.New(
+				checkbox.LabelOpt("Apply Instantly"),
+				checkbox.CheckedSignal(c.autoApplySig),
+				checkbox.DisabledFn(c.isWriteLocked),
+				checkbox.PainterOpt(cbPainter),
+				checkbox.OnToggle(func(on bool) {
+					if on {
+						c.setStatus("Apply Instantly enabled — changes are sent to the TV automatically.")
+					} else {
+						c.setStatus("Apply Instantly disabled — click Apply to send changes.")
 					}
 				}),
 			),
@@ -485,6 +532,7 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 							if index >= 0 && index < len(webos.InputIconPresets) {
 								c.labelSig.Set(webos.InputIconPresets[index].DefaultLabel)
 								c.syncWidgetsFromSignals()
+								c.scheduleAutoApply("device_info", 80*time.Millisecond, c.onApplyDeviceInfo)
 							}
 						}),
 					),
@@ -528,24 +576,36 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 			checkbox.CheckedSignal(c.deepColorSig),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) {
+				c.scheduleAutoApply("hdmi", 80*time.Millisecond, c.onApplyHDMISettings)
+			}),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("HDMI PC Mode"),
 			checkbox.CheckedSignal(c.pcModeSig),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) {
+				c.scheduleAutoApply("hdmi", 80*time.Millisecond, c.onApplyHDMISettings)
+			}),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("Game Optimizer"),
 			checkbox.CheckedSignal(c.gameOptimizerSig),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) {
+				c.scheduleAutoApply("hdmi", 80*time.Millisecond, c.onApplyHDMISettings)
+			}),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("Instant Game Response (VRR / G-Sync / ALLM)"),
 			checkbox.CheckedSignal(c.instantGameRespSig),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(_ bool) {
+				c.scheduleAutoApply("hdmi", 80*time.Millisecond, c.onApplyHDMISettings)
+			}),
 		),
 		checkbox.New(
 			checkbox.LabelOpt("AMD FreeSync Premium"),
@@ -558,6 +618,7 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 					c.gameOptimizerSig.Set(true)
 					c.requestRedraw()
 				}
+				c.scheduleAutoApply("hdmi", 80*time.Millisecond, c.onApplyHDMISettings)
 			}),
 		),
 		primitives.HBox(
