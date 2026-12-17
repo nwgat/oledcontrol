@@ -85,6 +85,7 @@ type Controller struct {
 	allProbeRows    []probeRow
 	probeTheme      *fluent.Theme
 	probeRowsBox    *primitives.BoxWidget
+	probeScroll     *scrollview.Widget
 	probeFilterSig  state.Signal[string]
 	probeSummarySig state.Signal[string]
 
@@ -276,7 +277,7 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 	tfPainter := fluent.TextFieldPainter{Theme: fl}
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
 
-	// Top connection & read-only toolbar
+	// Top connection & read-only toolbar (two rows so controls never overflow 1000px width)
 	topBar := primitives.VBox(
 		primitives.HBox(
 			primitives.Text("LG OLED C2").
@@ -297,7 +298,7 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 					),
 					c.hostSig,
 				),
-			).Width(200),
+			).Width(190),
 			button.New(
 				button.Text("Detect"),
 				button.VariantOpt(button.Outlined),
@@ -331,6 +332,8 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 				button.PainterOpt(btnPainter),
 				button.OnClick(c.onImportProfile),
 			),
+		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
+		primitives.HBox(
 			checkbox.New(
 				checkbox.LabelOpt("Read-Only"),
 				checkbox.CheckedSignal(c.readOnlySig),
@@ -339,7 +342,7 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 					if ro {
 						c.setStatus("Read-Only mode enabled — writes are locked.")
 					} else {
-						c.setStatus("Edit mode enabled — Apply buttons unlocked.")
+						c.setStatus("Edit mode enabled — controls unlocked.")
 					}
 				}),
 			),
@@ -356,12 +359,14 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 					}
 				}),
 			),
-		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
-		primitives.Text("").
-			ContentSignal(c.statusSig).
-			FontSize(12).
-			Color(fl.Colors.OnSurfaceSecond),
-	).PaddingXY(20, 12).Gap(6).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
+			primitives.Expanded(
+				primitives.Text("").
+					ContentSignal(c.statusSig).
+					FontSize(12).
+					Color(fl.Colors.OnSurfaceSecond),
+			),
+		).Gap(14).CrossAlign(primitives.CrossAxisCenter),
+	).PaddingXY(20, 10).Gap(8).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
 
 	// Left Sidebar: HDMI Inputs list
 	sidebar := c.buildHDMISidebar(fl)
@@ -468,29 +473,31 @@ func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
 		),
 	).PaddingXY(12, 8).Gap(10).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
 
-	rowsBox := primitives.VBox().
+	rowsBox := primitives.VBox(
+		primitives.Box(
+			primitives.Text("Connect to TV to probe all settings (read-only).").
+				FontSize(12).
+				Color(fl.Colors.OnSurfaceSecond),
+		).Padding(12),
+	).
 		CrossAlign(primitives.CrossAxisStretch).
 		Background(fl.Colors.SurfaceSecondary)
-
-	c.mu.Lock()
-	c.probeTheme = fl
-	c.probeRowsBox = rowsBox
-	c.mu.Unlock()
 
 	scroll := scrollview.New(
 		rowsBox,
 		scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}),
 	)
 
-	listFrame := primitives.Box(scroll).
-		Rounded(6).
-		Background(fl.Colors.SurfaceSecondary).
-		BorderStyle(1, fl.Colors.StrokeDefault)
+	c.mu.Lock()
+	c.probeTheme = fl
+	c.probeRowsBox = rowsBox
+	c.probeScroll = scroll
+	c.mu.Unlock()
 
 	return primitives.VBox(
 		filterBar,
 		headerRow,
-		primitives.Expanded(listFrame),
+		primitives.Expanded(scroll),
 	).CrossAlign(primitives.CrossAxisStretch).Padding(16).Gap(8).Background(fl.Colors.Surface)
 }
 
@@ -965,6 +972,7 @@ func (c *Controller) applyProbeFilter(query string) {
 		}
 	}
 	rowsBox := c.probeRowsBox
+	probeScroll := c.probeScroll
 	fl := c.probeTheme
 	c.mu.Unlock()
 
@@ -993,6 +1001,9 @@ func (c *Controller) applyProbeFilter(query string) {
 				),
 			).PaddingXY(12, 7).Gap(10).CrossAlign(primitives.CrossAxisCenter).Background(rowBG)
 			rowsBox.AddChild(rowWidget)
+		}
+		if probeScroll != nil {
+			probeScroll.SetNeedsRedraw(true)
 		}
 	}
 
