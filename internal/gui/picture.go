@@ -188,14 +188,11 @@ func (p *pictureSignals) snapshot() webos.PictureSettings {
 	}
 }
 
-func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
+func (c *Controller) buildPictureModeCard(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
-	cbPainter := fluent.CheckboxPainter{Theme: fl}
 	autoMode := func() { c.scheduleAutoApply("mode", 80*time.Millisecond, c.onApplyPictureMode) }
-	autoBrightnessSlider := func() { c.scheduleAutoApply("brightness", 250*time.Millisecond, c.onApplyBrightness) }
-	autoBrightnessInstant := func() { c.scheduleAutoApply("brightness", 80*time.Millisecond, c.onApplyBrightness) }
 
-	modeCard := c.cardBox(fl,
+	return c.cardBox(fl,
 		c.sectionTitle(fl, "Picture Mode"),
 		primitives.Text("").
 			ContentSignal(c.pic.currentModeText).
@@ -212,6 +209,13 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 			),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
 	)
+}
+
+func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
+	btnPainter := fluent.ButtonPainter{Theme: fl}
+	cbPainter := fluent.CheckboxPainter{Theme: fl}
+	autoBrightnessSlider := func() { c.scheduleAutoApply("brightness", 250*time.Millisecond, c.onApplyBrightness) }
+	autoBrightnessInstant := func() { c.scheduleAutoApply("brightness", 80*time.Millisecond, c.onApplyBrightness) }
 
 	brightnessCard := c.cardBox(fl,
 		c.sectionTitle(fl, "Brightness — Advanced Settings"),
@@ -249,7 +253,7 @@ func (c *Controller) buildBrightnessTab(fl *fluent.Theme) widget.Widget {
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
 
-	content := primitives.VBox(modeCard, brightnessCard).
+	content := primitives.VBox(brightnessCard).
 		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
