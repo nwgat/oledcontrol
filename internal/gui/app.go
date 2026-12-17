@@ -90,6 +90,9 @@ type Controller struct {
 	probeSummarySig state.Signal[string]
 
 	// Selected HDMI editable signals
+	presetNamesSig     state.Signal[[]string]
+	presetIdxSig       state.Signal[int]
+	presetNameSig      state.Signal[string]
 	iconIdxSig         state.Signal[int]
 	labelSig           state.Signal[string]
 	deepColorSig       state.Signal[bool]
@@ -142,6 +145,13 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 	if port < 1 || port > 4 {
 		port = 1
 	}
+	if len(cfg.Presets) == 0 {
+		cfg.Presets = config.DefaultPresets()
+	}
+	initialPresetName := ""
+	if len(cfg.Presets) > 0 {
+		initialPresetName = cfg.Presets[0].Name
+	}
 	ctrl := &Controller{
 		client:             webos.NewClient(),
 		cfg:                cfg,
@@ -162,6 +172,9 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		portTitleSig:       state.NewSignal(fmt.Sprintf("HDMI %d", port)),
 		probeFilterSig:     state.NewSignal(""),
 		probeSummarySig:    state.NewSignal("Connect to TV to probe all settings (read-only)."),
+		presetNamesSig:     state.NewSignal(presetNames(cfg.Presets)),
+		presetIdxSig:       state.NewSignal(0),
+		presetNameSig:      state.NewSignal(initialPresetName),
 		iconIdxSig:         state.NewSignal(0),
 		labelSig:           state.NewSignal("PC"),
 		deepColorSig:       state.NewSignal(true),
@@ -507,6 +520,61 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
 	ddPainter := fluent.DropdownPainter{Theme: fl}
 
+	presetsCard := c.cardBox(fl,
+		c.sectionTitle(fl, "Presets"),
+		primitives.Text("Select a preset to load its settings below, edit any controls or name, then Apply or Save.").
+			FontSize(12).
+			Color(fl.Colors.OnSurfaceSecond),
+		primitives.HBox(
+			primitives.Box(
+				c.registerDropdown(
+					dropdown.New(
+						dropdown.ItemsSignal(c.presetNamesSig),
+						dropdown.SelectedSignal(c.presetIdxSig),
+						dropdown.PainterOpt(ddPainter),
+						dropdown.OnChange(func(index int, _ string) {
+							c.onSelectPreset(index)
+						}),
+					),
+					c.presetIdxSig,
+				),
+			).Width(250),
+			primitives.Box(
+				c.registerTextField(
+					textfield.New(
+						textfield.Placeholder("Preset name (edit or type new)"),
+						textfield.ValueSignal(c.presetNameSig),
+						textfield.PainterOpt(tfPainter),
+					),
+					c.presetNameSig,
+				),
+			).Width(240),
+		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
+		primitives.HBox(
+			button.New(
+				button.Text("Apply Preset"),
+				button.VariantOpt(button.Filled),
+				button.PainterOpt(btnPainter),
+				button.DisabledFn(c.isWriteLocked),
+				button.OnClick(c.onApplyPreset),
+			),
+			button.New(
+				button.Text("Save Preset"),
+				button.VariantOpt(button.Tonal),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onSavePreset),
+			),
+			button.New(
+				button.Text("Delete Preset"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onDeletePreset),
+			),
+		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
+	)
+
+	pictureModeCard := c.buildPictureModeCard(fl)
+
 	iconLabels := make([]string, len(webos.InputIconPresets))
 	for i, p := range webos.InputIconPresets {
 		iconLabels[i] = p.DisplayName
@@ -555,13 +623,6 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 				button.PainterOpt(btnPainter),
 				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyDeviceInfo),
-			),
-			button.New(
-				button.Text("PC Monitor Preset"),
-				button.VariantOpt(button.Filled),
-				button.PainterOpt(btnPainter),
-				button.DisabledFn(c.isWriteLocked),
-				button.OnClick(c.onApplyPCPreset),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
@@ -636,7 +697,7 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
 
-	content := primitives.VBox(deviceInfoCard, hdmiCard).
+	content := primitives.VBox(presetsCard, pictureModeCard, deviceInfoCard, hdmiCard).
 		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
 		Gap(14).
@@ -1103,22 +1164,172 @@ func (c *Controller) onApplyHDMISettings() {
 	}()
 }
 
-func (c *Controller) onApplyPCPreset() {
+func presetNames(presets []config.InputPreset) []string {
+	names := make([]string, len(presets))
+	for i, p := range presets {
+		names[i] = p.Name
+	}
+	return names
+}
+
+func (c *Controller) onSelectPreset(index int) {
+	if c.syncingUI.Load() {
+		return
+	}
+	c.mu.Lock()
+	if index < 0 || index >= len(c.cfg.Presets) {
+		c.mu.Unlock()
+		return
+	}
+	p := c.cfg.Presets[index]
+	c.mu.Unlock()
+
+	c.presetNameSig.Set(p.Name)
+	if p.Label != "" {
+		c.labelSig.Set(p.Label)
+	}
+	if p.Icon != "" {
+		iconBase := strings.ToLower(webos.IconName(p.Icon))
+		for i, preset := range webos.InputIconPresets {
+			if strings.ToLower(preset.ID) == iconBase {
+				c.iconIdxSig.Set(i)
+				break
+			}
+		}
+	}
+	if p.PictureMode != "" {
+		c.pic.pictureModeIdx.Set(optionIndex(webos.PictureModeOptions, p.PictureMode))
+	}
+	c.deepColorSig.Set(p.UHDDeepColor)
+	c.pcModeSig.Set(p.HDMIPCMode)
+	c.gameOptimizerSig.Set(p.GameOptimizer)
+	c.instantGameRespSig.Set(p.InstantGameResponse)
+	c.freeSyncSig.Set(p.FreeSyncOLED)
+	c.syncWidgetsFromSignals()
+	c.setStatus(fmt.Sprintf("Loaded preset %q — edit any setting or click Apply Preset.", p.Name))
+}
+
+func (c *Controller) currentInputPreset(name string) config.InputPreset {
+	idx := c.iconIdxSig.Get()
+	icon := "pc"
+	if idx >= 0 && idx < len(webos.InputIconPresets) {
+		icon = webos.InputIconPresets[idx].ID
+	}
+	label := strings.TrimSpace(c.labelSig.Get())
+	if label == "" && idx >= 0 && idx < len(webos.InputIconPresets) {
+		label = webos.InputIconPresets[idx].DefaultLabel
+	}
+	return config.InputPreset{
+		Name:                strings.TrimSpace(name),
+		Icon:                icon,
+		Label:               label,
+		PictureMode:         optionValue(webos.PictureModeOptions, c.pic.pictureModeIdx.Get()),
+		UHDDeepColor:        c.deepColorSig.Get(),
+		HDMIPCMode:          c.pcModeSig.Get(),
+		GameOptimizer:       c.gameOptimizerSig.Get(),
+		InstantGameResponse: c.instantGameRespSig.Get(),
+		FreeSyncOLED:        c.freeSyncSig.Get(),
+	}
+}
+
+func (c *Controller) onSavePreset() {
+	name := strings.TrimSpace(c.presetNameSig.Get())
+	if name == "" {
+		c.setStatus("Enter a preset name before saving.")
+		return
+	}
+	p := c.currentInputPreset(name)
+
+	c.mu.Lock()
+	idx := c.cfg.UpsertPreset(p)
+	names := presetNames(c.cfg.Presets)
+	c.mu.Unlock()
+
+	if idx < 0 {
+		return
+	}
+	c.saveConfig()
+	c.presetNamesSig.Set(names)
+	c.presetIdxSig.Set(idx)
+	c.syncWidgetsFromSignals()
+	c.setStatus(fmt.Sprintf("Saved preset %q.", p.Name))
+}
+
+func (c *Controller) onDeletePreset() {
+	idx := c.presetIdxSig.Get()
+
+	c.mu.Lock()
+	if len(c.cfg.Presets) <= 1 {
+		c.mu.Unlock()
+		c.setStatus("Cannot delete the last remaining preset.")
+		return
+	}
+	if idx < 0 || idx >= len(c.cfg.Presets) {
+		c.mu.Unlock()
+		return
+	}
+	removedName := c.cfg.Presets[idx].Name
+	c.cfg.DeletePreset(idx)
+	if idx >= len(c.cfg.Presets) {
+		idx = len(c.cfg.Presets) - 1
+	}
+	names := presetNames(c.cfg.Presets)
+	nextName := c.cfg.Presets[idx].Name
+	c.mu.Unlock()
+
+	c.saveConfig()
+	c.presetNamesSig.Set(names)
+	c.presetIdxSig.Set(idx)
+	c.presetNameSig.Set(nextName)
+	c.syncWidgetsFromSignals()
+	c.setStatus(fmt.Sprintf("Deleted preset %q.", removedName))
+}
+
+func (c *Controller) onApplyPreset() {
 	if c.isWriteLocked() {
 		return
 	}
 	port := c.selectedPort()
-	c.setStatus(fmt.Sprintf("Applying PC Monitor preset to HDMI %d...", port))
+	inputID, err := webos.InputID(port)
+	if err != nil {
+		return
+	}
+	p := c.currentInputPreset(c.presetNameSig.Get())
+	presetLabel := p.Name
+	if presetLabel == "" {
+		presetLabel = "Selected Preset"
+	}
 
+	c.setStatus(fmt.Sprintf("Applying preset %q to %s...", presetLabel, inputID))
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		if err := c.client.ApplyPCGamingPreset(ctx, port); err != nil {
-			c.setStatus("Failed to apply PC preset: " + err.Error())
+		if p.Icon != "" || p.Label != "" {
+			if err := c.client.SetDeviceInfo(ctx, inputID, p.Icon, p.Label); err != nil {
+				c.setStatus("Failed to apply preset icon/label: " + err.Error())
+				return
+			}
+		}
+		if err := c.client.SetHDMIInputSettings(ctx, webos.HDMIInputSettings{
+			Port:                port,
+			UHDDeepColor:        p.UHDDeepColor,
+			HDMIPCMode:          p.HDMIPCMode,
+			GameOptimizer:       p.GameOptimizer,
+			InstantGameResponse: p.InstantGameResponse,
+			FreeSyncOLED:        p.FreeSyncOLED,
+		}); err != nil {
+			c.setStatus("Failed to apply preset HDMI settings: " + err.Error())
 			return
 		}
-		c.setStatus(fmt.Sprintf("Applied PC Monitor preset to HDMI %d.", port))
+		if p.PictureMode != "" {
+			if err := c.client.SetPictureMode(ctx, p.PictureMode); err != nil {
+				c.setStatus("Applied HDMI settings, but failed to set picture mode: " + err.Error())
+				return
+			}
+		}
+
+		c.setStatus(fmt.Sprintf("Applied preset %q to %s.", presetLabel, inputID))
 		c.probeAllFromTV()
 	}()
 }
