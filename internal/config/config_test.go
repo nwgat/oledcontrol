@@ -11,7 +11,7 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "oledcontrol", "config.json")
 
-	// Missing file returns defaults including starter presets with SDR & HDR picture settings.
+	// Missing file returns defaults with no built-in presets.
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load missing file: %v", err)
@@ -19,14 +19,8 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	if cfg.SelectedHDMI != 1 {
 		t.Fatalf("expected default SelectedHDMI=1, got %d", cfg.SelectedHDMI)
 	}
-	if len(cfg.Presets) == 0 {
-		t.Fatalf("expected default presets to be populated")
-	}
-	if got := cfg.Presets[0].PictureForRange("sdr"); got.Backlight != 65 || got.PictureMode != "game" {
-		t.Errorf("unexpected default PC SDR picture: %+v", got)
-	}
-	if got := cfg.Presets[0].PictureForRange("hdr"); got.Backlight != 100 || got.PictureMode != "hdrGame" || got.HDRDynamicToneMapping != "HGIG" {
-		t.Errorf("unexpected default PC HDR picture: %+v", got)
+	if len(cfg.Presets) != 0 {
+		t.Fatalf("expected 0 default presets, got %d", len(cfg.Presets))
 	}
 
 	cfg.TVHost = "192.168.1.42"
@@ -47,7 +41,7 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	hdrPic.AIPicture = false
 
 	custom := InputPreset{
-		Name:          "Custom Dual Range",
+		Name:          "My PC",
 		Icon:          "pc",
 		Label:         "HDR PC",
 		UHDDeepColor:  true,
@@ -59,8 +53,8 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 	custom.SetPictureForRange("hdr", hdrPic)
 
 	idx := cfg.UpsertPreset(custom)
-	if idx < 0 {
-		t.Fatalf("UpsertPreset returned -1")
+	if idx != 0 {
+		t.Fatalf("UpsertPreset returned %d, want 0", idx)
 	}
 
 	if err := Save(path, cfg); err != nil {
@@ -90,5 +84,8 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 
 	if !loaded.DeletePreset(idx) {
 		t.Fatalf("expected DeletePreset(%d) to succeed", idx)
+	}
+	if len(loaded.Presets) != 0 {
+		t.Errorf("expected 0 presets after delete, got %d", len(loaded.Presets))
 	}
 }
