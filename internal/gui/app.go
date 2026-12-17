@@ -15,7 +15,6 @@ import (
 	"github.com/gogpu/ui/core/button"
 	"github.com/gogpu/ui/core/checkbox"
 	"github.com/gogpu/ui/core/dropdown"
-	"github.com/gogpu/ui/core/listview"
 	"github.com/gogpu/ui/core/scrollview"
 	"github.com/gogpu/ui/core/tabview"
 	"github.com/gogpu/ui/core/textfield"
@@ -76,13 +75,12 @@ type Controller struct {
 	portTitleSig    state.Signal[string]
 	hdmiLabels      [4]state.Signal[string]
 
-	// Read-only probe list state
-	allProbeRows      []probeRow
-	filteredProbeRows []probeRow
-	probeListView     *listview.Widget
-	probeFilterSig    state.Signal[string]
-	probeCountSig     state.Signal[int]
-	probeSummarySig   state.Signal[string]
+	// Read-only probe list state (rendered inside a scrollview to avoid listview tab bleed).
+	allProbeRows    []probeRow
+	probeTheme      *fluent.Theme
+	probeRowsBox    *primitives.BoxWidget
+	probeFilterSig  state.Signal[string]
+	probeSummarySig state.Signal[string]
 
 	// Selected HDMI editable signals
 	iconIdxSig         state.Signal[int]
@@ -154,7 +152,6 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		selectedPortSig:    state.NewSignal(port),
 		portTitleSig:       state.NewSignal(fmt.Sprintf("HDMI %d", port)),
 		probeFilterSig:     state.NewSignal(""),
-		probeCountSig:      state.NewSignal(0),
 		probeSummarySig:    state.NewSignal("Connect to TV to probe all settings (read-only)."),
 		iconIdxSig:         state.NewSignal(0),
 		labelSig:           state.NewSignal("PC"),
@@ -434,45 +431,21 @@ func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
 		),
 	).PaddingXY(12, 8).Gap(10).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
 
-	lv := listview.New(
-		listview.ItemCountSignal(c.probeCountSig),
-		listview.FixedItemHeight(32),
-		listview.SelectionModeOpt(listview.SelectionSingle),
-		listview.Divider(true),
-		listview.BuildItem(func(ctx listview.ItemContext) widget.Widget {
-			c.mu.Lock()
-			var row probeRow
-			if ctx.Index >= 0 && ctx.Index < len(c.filteredProbeRows) {
-				row = c.filteredProbeRows[ctx.Index]
-			}
-			c.mu.Unlock()
-
-			catColor := fl.Colors.Accent
-			valColor := fl.Colors.OnSurface
-			if !row.Supported {
-				catColor = fl.Colors.OnSurfaceSecond
-				valColor = fl.Colors.OnSurfaceSecond
-			}
-
-			return primitives.HBox(
-				primitives.Box(
-					primitives.Text(row.Category).FontSize(12).Bold().Color(catColor),
-				).Width(110),
-				primitives.Box(
-					primitives.Text(row.Key).FontSize(12).Color(fl.Colors.OnSurface),
-				).Width(250),
-				primitives.Expanded(
-					primitives.Text(row.Value).FontSize(12).Color(valColor),
-				),
-			).PaddingXY(12, 6).Gap(10).CrossAlign(primitives.CrossAxisCenter)
-		}),
-	)
+	rowsBox := primitives.VBox().
+		CrossAlign(primitives.CrossAxisStretch).
+		Background(fl.Colors.SurfaceSecondary)
 
 	c.mu.Lock()
-	c.probeListView = lv
+	c.probeTheme = fl
+	c.probeRowsBox = rowsBox
 	c.mu.Unlock()
 
-	listFrame := primitives.Box(lv).
+	scroll := scrollview.New(
+		rowsBox,
+		scrollview.PainterOpt(fluent.ScrollbarPainter{Theme: fl}),
+	)
+
+	listFrame := primitives.Box(scroll).
 		Rounded(6).
 		Background(fl.Colors.SurfaceSecondary).
 		BorderStyle(1, fl.Colors.StrokeDefault)
@@ -830,7 +803,7 @@ func (c *Controller) syncSelectedPortUI(port int) {
 		if ext.Label != "" {
 			c.labelSig.Set(ext.Label)
 		}
-		iconBase := strings.TrimSuffix(strings.ToLower(ext.Icon), ".png")
+		iconBase := strings.ToLower(webos.IconName(ext.Icon))
 		for i, preset := range webos.InputIconPresets {
 			if strings.ToLower(preset.ID) == iconBase {
 				c.iconIdxSig.Set(i)
@@ -865,10 +838,14 @@ func (c *Controller) updateProbeReadout(res webos.ProbeResult) {
 		if ext.Connected {
 			connText = "connected"
 		}
+		iconName := webos.IconName(ext.Icon)
+		if iconName == "" {
+			iconName = ext.Icon
+		}
 		rows = append(rows, probeRow{
 			Category:  "input",
 			Key:       ext.ID,
-			Value:     fmt.Sprintf("%s  (icon: %s, %s)", ext.Label, ext.Icon, connText),
+			Value:     fmt.Sprintf("%s  (icon: %s, %s)", ext.Label, iconName, connText),
 			Supported: true,
 		})
 	}
@@ -913,20 +890,44 @@ func (c *Controller) applyProbeFilter(query string) {
 			filtered = append(filtered, r)
 		}
 	}
-	c.filteredProbeRows = filtered
-	lv := c.probeListView
+	rowsBox := c.probeRowsBox
+	fl := c.probeTheme
 	c.mu.Unlock()
 
-	c.probeCountSig.Set(len(filtered))
+	if rowsBox != nil && fl != nil {
+		rowsBox.ClearChildren()
+		for i, row := range filtered {
+			catColor := fl.Colors.Accent
+			valColor := fl.Colors.OnSurface
+			if !row.Supported {
+				catColor = fl.Colors.OnSurfaceSecond
+				valColor = fl.Colors.OnSurfaceSecond
+			}
+			rowBG := fl.Colors.SurfaceSecondary
+			if i%2 == 1 {
+				rowBG = fl.Colors.Surface
+			}
+			rowWidget := primitives.HBox(
+				primitives.Box(
+					primitives.Text(row.Category).FontSize(12).Bold().Color(catColor),
+				).Width(110),
+				primitives.Box(
+					primitives.Text(row.Key).FontSize(12).Color(fl.Colors.OnSurface),
+				).Width(250),
+				primitives.Expanded(
+					primitives.Text(row.Value).FontSize(12).Color(valColor),
+				),
+			).PaddingXY(12, 7).Gap(10).CrossAlign(primitives.CrossAxisCenter).Background(rowBG)
+			rowsBox.AddChild(rowWidget)
+		}
+	}
+
 	if total == 0 {
 		c.probeSummarySig.Set("Connect to TV to probe all settings (read-only).")
 	} else if q == "" {
 		c.probeSummarySig.Set(fmt.Sprintf("Showing all %d probed items", total))
 	} else {
 		c.probeSummarySig.Set(fmt.Sprintf("Showing %d of %d probed items", len(filtered), total))
-	}
-	if lv != nil {
-		lv.InvalidateData()
 	}
 	c.requestRedraw()
 }
