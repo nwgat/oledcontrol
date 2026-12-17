@@ -552,6 +552,13 @@ func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
 			checkbox.CheckedSignal(c.freeSyncSig),
 			checkbox.DisabledFn(c.isWriteLocked),
 			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(checked bool) {
+				if checked {
+					c.deepColorSig.Set(true)
+					c.gameOptimizerSig.Set(true)
+					c.requestRedraw()
+				}
+			}),
 		),
 		primitives.HBox(
 			button.New(

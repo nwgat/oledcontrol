@@ -45,21 +45,23 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("webos error: %s", e.Message)
 }
 
-// IsPermissionError reports whether err indicates a 401/permission rejection
-// from the TV that can be retried through the Luna alert bridge.
+// IsPermissionError reports whether err indicates a 401/403/-1000 permission or
+// key-not-allowed rejection from the TV that can be retried through the Luna
+// alert bridge.
 func IsPermissionError(err error) bool {
 	if err == nil {
 		return false
 	}
 	var werr *Error
 	if errors.As(err, &werr) {
-		if werr.Code == 401 || werr.Code == 403 {
+		if werr.Code == 401 || werr.Code == 403 || werr.Code == -1000 {
 			return true
 		}
 		lower := strings.ToLower(werr.Message)
 		return strings.Contains(lower, "401") ||
 			strings.Contains(lower, "permission") ||
 			strings.Contains(lower, "not permitted") ||
+			strings.Contains(lower, "not allowed") ||
 			strings.Contains(lower, "insufficient")
 	}
 	return false

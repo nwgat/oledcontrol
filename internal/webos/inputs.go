@@ -179,30 +179,46 @@ func (c *Client) GetHDMIInputSettings(ctx context.Context, port int) (HDMIInputS
 }
 
 // SetHDMIInputSettings updates the per-HDMI input settings for settings.Port (1..4).
-// If direct SSAP access is rejected with a permission error, it falls back to
-// the Luna alert bridge.
+// On LG OLED C2 (webOS 22+), only uhdDeepColorHDMI{N} is exposed on the public
+// SSAP settings API; AMD FreeSync Premium, Game Optimizer, VRR/Instant Game
+// Response, and HDMI PC Mode are private Luna settings and are written through
+// the Luna alert bridge using the exact C2 schema (including nested gameMode
+// and hdmiPcMode maps, plus both per-port and active freesync/gameOptimization
+// keys).
 func (c *Client) SetHDMIInputSettings(ctx context.Context, s HDMIInputSettings) error {
 	if s.Port < 1 || s.Port > 4 {
 		return fmt.Errorf("invalid HDMI port %d (must be 1..4)", s.Port)
 	}
 
-	keys := hdmiSettingKeys(s.Port)
-	payload := map[string]any{
-		"category": "other",
-		"settings": map[string]any{
-			keys.uhdDeepColor:     onOff(s.UHDDeepColor),
-			keys.hdmiPCMode:       onOff(s.HDMIPCMode),
-			keys.gameMode:         onOff(s.GameOptimizer),
-			keys.gameOptimization: onOff(s.InstantGameResponse),
-			keys.freesyncOLED:     onOff(s.FreeSyncOLED),
-		},
+	// LG OLED C2 requires HDMI Deep Color (4K) and Game Optimizer for AMD FreeSync Premium.
+	if s.FreeSyncOLED {
+		s.UHDDeepColor = true
+		s.GameOptimizer = true
 	}
 
-	_, err := c.Request(ctx, "settings/setSystemSettings", payload)
-	if err != nil && IsPermissionError(err) {
-		return c.LunaRequest(ctx, "com.webos.settingsservice/setSystemSettings", payload)
+	keys := hdmiSettingKeys(s.Port)
+	portKey := fmt.Sprintf("hdmi%d", s.Port)
+
+	// Publicly writable (with automatic Luna fallback if 401/-1000).
+	if err := c.setSystemSettingsCategory(ctx, "other", map[string]any{
+		keys.uhdDeepColor: onOff(s.UHDDeepColor),
+	}); err != nil {
+		return err
 	}
-	return err
+
+	// Private C2 Luna settings in category "other".
+	lunaPayload := map[string]any{
+		"category": "other",
+		"settings": map[string]any{
+			"gameMode":            map[string]any{portKey: onOff(s.GameOptimizer)},
+			"hdmiPcMode":          map[string]any{portKey: s.HDMIPCMode},
+			keys.gameOptimization: onOff(s.InstantGameResponse),
+			"gameOptimization":    onOff(s.InstantGameResponse),
+			keys.freesyncOLED:     onOff(s.FreeSyncOLED),
+			"freesync":            onOff(s.FreeSyncOLED),
+		},
+	}
+	return c.LunaRequest(ctx, "com.webos.settingsservice/setSystemSettings", lunaPayload)
 }
 
 // ApplyPCGamingPreset configures the selected HDMI port for optimal LG OLED C2
