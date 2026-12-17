@@ -2,7 +2,6 @@ package webos
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 )
@@ -126,7 +125,7 @@ func (r *ProbeResult) appendEntries(category string, keys []string, values map[s
 		r.Entries = append(r.Entries, ProbedSetting{
 			Category:  category,
 			Key:       k,
-			Value:     fmt.Sprintf("%v", val),
+			Value:     FormatSettingValue(val),
 			Supported: true,
 		})
 	}

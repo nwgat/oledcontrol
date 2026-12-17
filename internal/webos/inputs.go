@@ -63,6 +63,20 @@ func InputID(port int) (string, error) {
 	return fmt.Sprintf("HDMI_%d", port), nil
 }
 
+// IconName extracts the base icon identifier (e.g. "streamingbox" or "pc")
+// from either a bare filename ("pc.png") or a full TV resource URL
+// ("https://192.168.1.10:3001/resources/.../streamingbox.png").
+func IconName(rawIcon string) string {
+	s := strings.TrimSpace(rawIcon)
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	if idx := strings.Index(s, "?"); idx >= 0 {
+		s = s[:idx]
+	}
+	return strings.TrimSuffix(s, ".png")
+}
+
 // GetExternalInputs queries ssap://tv/getExternalInputList.
 func (c *Client) GetExternalInputs(ctx context.Context) ([]ExternalInput, error) {
 	raw, err := c.Request(ctx, "tv/getExternalInputList", nil)

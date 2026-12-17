@@ -459,10 +459,48 @@ func stringSetting(m map[string]any, key, fallback string) string {
 	if !ok || v == nil {
 		return fallback
 	}
-	if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+	if s := FormatSettingValue(v); s != "" {
 		return s
 	}
 	return fallback
+}
+
+// FormatSettingValue formats a raw webOS setting value for display or matching.
+// For map-valued settings like blackLevel ({"ntsc":"auto","pal":"auto",...}),
+// if all entries share a single value it returns that value directly; otherwise
+// it prefers "ntsc" / "unknown" or returns a compact summary.
+func FormatSettingValue(v any) string {
+	switch val := v.(type) {
+	case string:
+		return strings.TrimSpace(val)
+	case map[string]any:
+		if len(val) == 0 {
+			return ""
+		}
+		first := ""
+		allSame := true
+		for _, mv := range val {
+			ms := strings.TrimSpace(fmt.Sprintf("%v", mv))
+			if first == "" {
+				first = ms
+			} else if ms != first {
+				allSame = false
+			}
+		}
+		if allSame && first != "" {
+			return first
+		}
+		for _, pref := range []string{"ntsc", "unknown", "pal"} {
+			if mv, ok := val[pref]; ok {
+				if ms := strings.TrimSpace(fmt.Sprintf("%v", mv)); ms != "" {
+					return ms
+				}
+			}
+		}
+		return first
+	default:
+		return strings.TrimSpace(fmt.Sprintf("%v", val))
+	}
 }
 
 func intSetting(m map[string]any, key string, fallback int) int {

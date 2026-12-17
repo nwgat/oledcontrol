@@ -145,3 +145,22 @@ func TestProbeAllSettingsSkipsDisallowedError1000Keys(t *testing.T) {
 		t.Errorf("expected 2 unsupported keys, got %v", probe.Unsupported)
 	}
 }
+
+func TestIconNameAndFormatSettingValue(t *testing.T) {
+	if got := IconName("https://192.168.1.10:3001/resources/21b42f65983c3b3a9332e7932e4ca1aebd6aa13c/streamingbox.png"); got != "streamingbox" {
+		t.Errorf("IconName URL = %q, want streamingbox", got)
+	}
+	if got := IconName("pc.png"); got != "pc" {
+		t.Errorf("IconName file = %q, want pc", got)
+	}
+
+	blackLevel := map[string]any{
+		"ntsc":    "auto",
+		"ntsc443": "auto",
+		"pal":     "auto",
+		"unknown": "auto",
+	}
+	if got := FormatSettingValue(blackLevel); got != "auto" {
+		t.Errorf("FormatSettingValue(blackLevel) = %q, want auto", got)
+	}
+}
