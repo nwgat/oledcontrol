@@ -422,6 +422,63 @@ func (c *Client) SetAllPictureSettings(ctx context.Context, ps PictureSettings) 
 	return nil
 }
 
+// SetPictureSettingsForMode writes Brightness, Color, and Clarity/Motion
+// settings directly to a specific picture mode (e.g. "cinema", "filmMaker",
+// "hdrGame", "dolbyHdrCinema") on tvInput (e.g. "hdmi1", "hdmi1_pc", "default")
+// via the Luna settings service dimension syntax:
+//
+//	category: "picture$<tvInput>.<mode>.2d.x"
+func (c *Client) SetPictureSettingsForMode(ctx context.Context, mode, tvInput string, ps PictureSettings) error {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return fmt.Errorf("picture mode is required")
+	}
+	tvInput = strings.TrimSpace(tvInput)
+	if tvInput == "" {
+		tvInput = "default"
+	}
+
+	category := fmt.Sprintf("picture$%s.%s.2d.x", tvInput, mode)
+	settings := map[string]any{
+		// Brightness
+		"backlight":             clampInt(ps.Backlight, 0, 100),
+		"contrast":              clampInt(ps.Contrast, 0, 100),
+		"brightness":            clampInt(ps.Brightness, 0, 100),
+		"dynamicContrast":       ps.DynamicContrast,
+		"hdrDynamicToneMapping": ps.HDRDynamicToneMapping,
+		"peakBrightness":        ps.PeakBrightness,
+		"gamma":                 ps.Gamma,
+		"blackLevel":            ps.BlackLevel,
+		"motionEyeCare":         onOff(ps.MotionEyeCare),
+		"energySaving":          ps.EnergySaving,
+		// Color
+		"color":                        clampInt(ps.Color, 0, 100),
+		"tint":                         clampInt(ps.Tint, -50, 50),
+		"colorGamut":                   ps.ColorGamut,
+		"dynamicColor":                 ps.DynamicColor,
+		"colorTemperature":             clampInt(ps.ColorTemperature, -50, 50),
+		"whiteBalanceColorTemperature": ps.WhiteBalanceColorTemperature,
+		"eyeComfortMode":               onOff(ps.EyeComfortMode),
+		// Clarity & Motion
+		"sharpness":            clampInt(ps.Sharpness, 0, 50),
+		"superResolution":      ps.SuperResolution,
+		"noiseReduction":       ps.NoiseReduction,
+		"mpegNoiseReduction":   ps.MPEGNoiseReduction,
+		"smoothGradation":      ps.SmoothGradation,
+		"realCinema":           onOff(ps.RealCinema),
+		"truMotionMode":        ps.TruMotionMode,
+		"truMotionJudder":      clampInt(ps.TruMotionJudder, 0, 10),
+		"truMotionBlur":        clampInt(ps.TruMotionBlur, 0, 10),
+		"motionProOLED":        ps.MotionProOLED,
+		"dolbyPrecisionDetail": onOff(ps.DolbyPrecisionDetail),
+	}
+
+	return c.LunaRequest(ctx, "com.webos.settingsservice/setSystemSettings", map[string]any{
+		"category": category,
+		"settings": settings,
+	})
+}
+
 func (c *Client) getSystemSettingsCategory(ctx context.Context, category string, keys []string) (map[string]any, error) {
 	raw, err := c.Request(ctx, "settings/getSystemSettings", map[string]any{
 		"category": category,

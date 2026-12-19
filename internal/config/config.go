@@ -10,9 +10,9 @@ import (
 	"github.com/nwgat/oledcontrol/internal/webos"
 )
 
-// InputPreset stores a named, editable combination of HDMI input settings and
-// full SDR + HDR picture settings (Picture Mode, Brightness, Color, Clarity,
-// Aspect Ratio, and AI Picture).
+// InputPreset stores a named, user-saved combination of HDMI input settings
+// and full SDR + HDR picture settings (Picture Mode, Brightness, Color,
+// Clarity, Aspect Ratio, and AI Picture).
 type InputPreset struct {
 	Name                string                 `json:"name"`
 	Icon                string                 `json:"icon"`
@@ -78,10 +78,6 @@ func defaultHDRPicture(mode string) webos.PictureSettings {
 	return ps
 }
 
-func ptrPic(ps webos.PictureSettings) *webos.PictureSettings {
-	return &ps
-}
-
 // Config holds persisted user settings for oledcontrol.
 type Config struct {
 	TVHost       string            `json:"tv_host"`
@@ -90,104 +86,12 @@ type Config struct {
 	Presets      []InputPreset     `json:"presets,omitempty"`
 }
 
-// DefaultPresets returns the built-in starter presets for LG OLED C2 inputs,
-// each with tuned SDR and HDR Brightness, Color, and Clarity/AI settings.
-func DefaultPresets() []InputPreset {
-	pcSDR := webos.DefaultPictureSettings()
-	pcSDR.PictureMode = "game"
-	pcSDR.Backlight = 65
-	pcSDR.Contrast = 85
-	pcSDR.Brightness = 50
-	pcSDR.Gamma = "medium"
-	pcSDR.Sharpness = 0
-	pcSDR.TruMotionMode = "off"
-
-	pcHDR := defaultHDRPicture("hdrGame")
-	pcHDR.Sharpness = 0
-	pcHDR.TruMotionMode = "off"
-
-	consoleSDR := pcSDR
-	consoleSDR.Backlight = 80
-
-	movieSDR := webos.DefaultPictureSettings()
-	movieSDR.PictureMode = "filmMaker"
-	movieSDR.Backlight = 60
-	movieSDR.Contrast = 85
-	movieSDR.Brightness = 50
-	movieSDR.Gamma = "high2" // BT.1886
-	movieSDR.ColorGamut = "auto"
-	movieSDR.Sharpness = 0
-	movieSDR.RealCinema = true
-	movieSDR.TruMotionMode = "off"
-
-	movieHDR := defaultHDRPicture("hdrFilmMaker")
-	movieHDR.HDRDynamicToneMapping = "off"
-	movieHDR.Sharpness = 0
-	movieHDR.RealCinema = true
-	movieHDR.TruMotionMode = "off"
-
-	return []InputPreset{
-		{
-			Name:                "PC Monitor (4:4:4)",
-			Icon:                "pc",
-			Label:               "PC",
-			PictureMode:         "game",
-			UHDDeepColor:        true,
-			HDMIPCMode:          true,
-			GameOptimizer:       true,
-			InstantGameResponse: true,
-			FreeSyncOLED:        false,
-			SDRPicture:          ptrPic(pcSDR),
-			HDRPicture:          ptrPic(pcHDR),
-		},
-		{
-			Name:                "PC Gaming (FreeSync)",
-			Icon:                "pc",
-			Label:               "PC",
-			PictureMode:         "game",
-			UHDDeepColor:        true,
-			HDMIPCMode:          true,
-			GameOptimizer:       true,
-			InstantGameResponse: true,
-			FreeSyncOLED:        true,
-			SDRPicture:          ptrPic(pcSDR),
-			HDRPicture:          ptrPic(pcHDR),
-		},
-		{
-			Name:                "Console Gaming",
-			Icon:                "gameconsole",
-			Label:               "Game Console",
-			PictureMode:         "game",
-			UHDDeepColor:        true,
-			HDMIPCMode:          false,
-			GameOptimizer:       true,
-			InstantGameResponse: true,
-			FreeSyncOLED:        false,
-			SDRPicture:          ptrPic(consoleSDR),
-			HDRPicture:          ptrPic(pcHDR),
-		},
-		{
-			Name:                "Movie / Streaming",
-			Icon:                "streamingbox",
-			Label:               "Streaming Box",
-			PictureMode:         "filmMaker",
-			UHDDeepColor:        true,
-			HDMIPCMode:          false,
-			GameOptimizer:       false,
-			InstantGameResponse: false,
-			FreeSyncOLED:        false,
-			SDRPicture:          ptrPic(movieSDR),
-			HDRPicture:          ptrPic(movieHDR),
-		},
-	}
-}
-
-// Default returns a Config with sensible defaults.
+// Default returns a Config with sensible defaults and no pre-populated presets.
 func Default() Config {
 	return Config{
 		ClientKeys:   make(map[string]string),
 		SelectedHDMI: 1,
-		Presets:      DefaultPresets(),
+		Presets:      []InputPreset{},
 	}
 }
 
@@ -219,8 +123,8 @@ func Load(path string) (Config, error) {
 	if cfg.SelectedHDMI < 1 || cfg.SelectedHDMI > 4 {
 		cfg.SelectedHDMI = 1
 	}
-	if len(cfg.Presets) == 0 {
-		cfg.Presets = DefaultPresets()
+	if cfg.Presets == nil {
+		cfg.Presets = []InputPreset{}
 	}
 	return cfg, nil
 }
@@ -279,9 +183,9 @@ func (c *Config) UpsertPreset(p InputPreset) int {
 	return len(c.Presets) - 1
 }
 
-// DeletePreset removes the preset at idx if more than one preset exists.
+// DeletePreset removes the preset at idx.
 func (c *Config) DeletePreset(idx int) bool {
-	if len(c.Presets) <= 1 || idx < 0 || idx >= len(c.Presets) {
+	if idx < 0 || idx >= len(c.Presets) {
 		return false
 	}
 	c.Presets = append(c.Presets[:idx], c.Presets[idx+1:]...)
