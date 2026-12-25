@@ -97,14 +97,25 @@ type Controller struct {
 	textfields []textfieldBinding
 
 	// Connection & mode signals
-	hostSig           state.Signal[string]
-	statusSig         state.Signal[string]
-	readOnlySig       state.Signal[bool]
-	autoApplySig      state.Signal[bool]
-	busySig           state.Signal[bool]
-	discoveringSig    state.Signal[bool]
-	disconnectedSig   state.Signal[bool]
-	connectBtnTextSig state.Signal[string]
+	hostSig            state.Signal[string]
+	statusSig          state.Signal[string]
+	readOnlySig        state.Signal[bool]
+	autoApplySig       state.Signal[bool]
+	busySig            state.Signal[bool]
+	discoveringSig     state.Signal[bool]
+	disconnectedSig    state.Signal[bool]
+	connectBtnTextSig  state.Signal[string]
+	uiModeSig          state.Signal[string]
+	modeSubtitleSig    state.Signal[string]
+	connectionBadgeSig state.Signal[string]
+	readOnlyBadgeSig   state.Signal[string]
+
+	// Main layout containers for Simple / Advanced mode switching
+	uiTheme          *fluent.Theme
+	mainContentBox   *primitives.BoxWidget
+	simpleView       widget.Widget
+	advancedView     widget.Widget
+	simplePresetsBox *primitives.BoxWidget
 
 	// Selected HDMI & sidebar labels
 	selectedPortSig state.Signal[int]
@@ -148,8 +159,8 @@ func Run() error {
 	}
 
 	gogpuApp := gogpu.NewApp(gogpu.DefaultConfig().
-		WithTitle("OLED Control — LG webOS C2").
-		WithSize(1000, 740))
+		WithTitle("OLED Control").
+		WithSize(1080, 760))
 
 	fl := detectSystemTheme(gogpuApp)
 
@@ -164,6 +175,7 @@ func Run() error {
 	defer ctrl.Close()
 
 	uiApp.SetRoot(ctrl.buildRoot(fl))
+	ctrl.loadJSONPresetsFromDisk(false)
 
 	if strings.TrimSpace(cfg.TVHost) == "" {
 		ctrl.onDetectTV()
@@ -183,6 +195,12 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		initialPresetIdx = 0
 		initialPresetName = cfg.Presets[0].Name
 	}
+	initialMode := "advanced"
+	initialModeSubtitle := "Advanced Mode · Full TV Controls & Probe"
+	if cfg.SimpleMode {
+		initialMode = "simple"
+		initialModeSubtitle = "Simple Mode · Quick JSON Presets"
+	}
 	ctrl := &Controller{
 		client:             webos.NewClient(),
 		cfg:                cfg,
@@ -192,13 +210,17 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		hdmiSettings:       make(map[int]webos.HDMIInputSettings, 4),
 		debounceTimers:     make(map[string]*time.Timer),
 		hostSig:            state.NewSignal(cfg.TVHost),
-		statusSig:          state.NewSignal("Disconnected — enter your LG OLED C2 IP or click Detect to find your TV."),
+		statusSig:          state.NewSignal("Disconnected — enter your LG OLED IP or click Detect to find your TV."),
 		readOnlySig:        state.NewSignal(true),
 		autoApplySig:       state.NewSignal(false),
 		busySig:            state.NewSignal(false),
 		discoveringSig:     state.NewSignal(false),
 		disconnectedSig:    state.NewSignal(true),
 		connectBtnTextSig:  state.NewSignal("Connect"),
+		uiModeSig:          state.NewSignal(initialMode),
+		modeSubtitleSig:    state.NewSignal(initialModeSubtitle),
+		connectionBadgeSig: state.NewSignal("Offline"),
+		readOnlyBadgeSig:   state.NewSignal("Read-Only"),
 		selectedPortSig:    state.NewSignal(port),
 		portTitleSig:       state.NewSignal(fmt.Sprintf("HDMI %d", port)),
 		probeFilterSig:     state.NewSignal(""),
@@ -321,118 +343,105 @@ func (c *Controller) syncWidgetsFromSignals() {
 	c.requestRedraw()
 }
 
+func (c *Controller) divider(fl *fluent.Theme) *primitives.BoxWidget {
+	return primitives.HBox().
+		BorderStyle(1, fl.Colors.StrokeDefault)
+}
+
 func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
 	tfPainter := fluent.TextFieldPainter{Theme: fl}
 	cbPainter := fluent.CheckboxPainter{Theme: fl}
 
-	// Top connection & read-only toolbar (two rows so controls never overflow 1000px width)
-	topBar := primitives.VBox(
-		primitives.HBox(
-			primitives.Text("LG OLED C2").
-				FontSize(18).
-				Bold().
-				Color(fl.Colors.OnSurface),
-			primitives.Box(
-				c.registerTextField(
-					textfield.New(
-						textfield.Placeholder("TV IP (e.g. 192.168.1.10)"),
-						textfield.ValueSignal(c.hostSig),
-						textfield.PainterOpt(tfPainter),
-						textfield.OnSubmit(func(_ string) {
-							if !c.client.Connected() {
-								c.onConnect()
-							}
-						}),
-					),
-					c.hostSig,
+	// Single crisp Windows-style command bar above the main content area.
+	commandBar := primitives.HBox(
+		primitives.Box(
+			c.registerTextField(
+				textfield.New(
+					textfield.Placeholder("TV IP (e.g. 192.168.1.10)"),
+					textfield.ValueSignal(c.hostSig),
+					textfield.PainterOpt(tfPainter),
+					textfield.OnSubmit(func(_ string) {
+						if !c.client.Connected() {
+							c.onConnect()
+						}
+					}),
 				),
-			).Width(190),
-			button.New(
-				button.Text("Detect"),
-				button.VariantOpt(button.Outlined),
-				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.discoveringSig),
-				button.OnClick(c.onDetectTV),
+				c.hostSig,
 			),
-			button.New(
-				button.TextSignal(c.connectBtnTextSig),
-				button.VariantOpt(button.Filled),
-				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.busySig),
-				button.OnClick(c.onToggleConnect),
-			),
-			button.New(
-				button.Text("Probe All"),
-				button.VariantOpt(button.Tonal),
-				button.PainterOpt(btnPainter),
-				button.DisabledSignal(c.disconnectedSig),
-				button.OnClick(c.onProbeAll),
-			),
-			button.New(
-				button.Text("Export"),
-				button.VariantOpt(button.Outlined),
-				button.PainterOpt(btnPainter),
-				button.OnClick(c.onExportProfile),
-			),
-			button.New(
-				button.Text("Import"),
-				button.VariantOpt(button.Outlined),
-				button.PainterOpt(btnPainter),
-				button.OnClick(c.onImportProfile),
-			),
-		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
-		primitives.HBox(
-			checkbox.New(
-				checkbox.LabelOpt("Read-Only"),
-				checkbox.CheckedSignal(c.readOnlySig),
-				checkbox.PainterOpt(cbPainter),
-				checkbox.OnToggle(func(ro bool) {
-					if ro {
-						c.setStatus("Read-Only mode enabled — writes are locked.")
-					} else {
-						c.setStatus("Edit mode enabled — controls unlocked.")
-					}
-				}),
-			),
-			checkbox.New(
-				checkbox.LabelOpt("Apply Instantly"),
-				checkbox.CheckedSignal(c.autoApplySig),
-				checkbox.DisabledFn(c.isWriteLocked),
-				checkbox.PainterOpt(cbPainter),
-				checkbox.OnToggle(func(on bool) {
-					if on {
-						c.setStatus("Apply Instantly enabled — changes are sent to the TV automatically.")
-					} else {
-						c.setStatus("Apply Instantly disabled — click Apply to send changes.")
-					}
-				}),
-			),
-			primitives.Expanded(
-				primitives.Text("").
-					ContentSignal(c.statusSig).
-					FontSize(12).
-					Color(fl.Colors.OnSurfaceSecond),
-			),
-		).Gap(14).CrossAlign(primitives.CrossAxisCenter),
-	).PaddingXY(20, 10).Gap(8).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
+		).Width(185),
+		button.New(
+			button.Text("Detect"),
+			button.VariantOpt(button.Outlined),
+			button.PainterOpt(btnPainter),
+			button.DisabledSignal(c.discoveringSig),
+			button.OnClick(c.onDetectTV),
+		),
+		button.New(
+			button.TextSignal(c.connectBtnTextSig),
+			button.VariantOpt(button.Filled),
+			button.PainterOpt(btnPainter),
+			button.DisabledSignal(c.busySig),
+			button.OnClick(c.onToggleConnect),
+		),
+		button.New(
+			button.Text("Probe"),
+			button.VariantOpt(button.Tonal),
+			button.PainterOpt(btnPainter),
+			button.DisabledSignal(c.disconnectedSig),
+			button.OnClick(c.onProbeAll),
+		),
+		primitives.Expanded(primitives.HBox()),
+		checkbox.New(
+			checkbox.LabelOpt("Read-Only"),
+			checkbox.CheckedSignal(c.readOnlySig),
+			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(ro bool) {
+				if ro {
+					c.readOnlyBadgeSig.Set("Read-Only")
+					c.setStatus("Read-Only mode enabled — writes are locked.")
+				} else {
+					c.readOnlyBadgeSig.Set("Edit Mode")
+					c.setStatus("Edit mode enabled — controls unlocked.")
+				}
+			}),
+		),
+		checkbox.New(
+			checkbox.LabelOpt("Auto-Apply"),
+			checkbox.CheckedSignal(c.autoApplySig),
+			checkbox.DisabledFn(c.isWriteLocked),
+			checkbox.PainterOpt(cbPainter),
+			checkbox.OnToggle(func(on bool) {
+				if on {
+					c.setStatus("Auto-Apply enabled — changes are sent to the TV automatically.")
+				} else {
+					c.setStatus("Auto-Apply disabled — click Apply to send changes.")
+				}
+			}),
+		),
+	).PaddingXY(20, 10).Gap(10).CrossAlign(primitives.CrossAxisCenter).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
 
-	// Left Sidebar: HDMI Inputs list
+	// Left Navigation Rail (Windows 11 NavigationView style)
 	sidebar := c.buildHDMISidebar(fl)
 
-	// Right Detail Pane: Selected HDMI header + Settings tabs
-	detailHeader := primitives.HBox(
+	// Windows 11 Settings-style page header
+	detailHeader := primitives.VBox(
 		primitives.Text("").
 			ContentSignal(c.portTitleSig).
-			FontSize(16).
+			FontSize(20).
 			Bold().
 			Color(fl.Colors.OnSurface),
-	).PaddingXY(16, 10).Background(fl.Colors.Surface)
+		primitives.Text("").
+			ContentSignal(c.modeSubtitleSig).
+			FontSize(12).
+			Color(fl.Colors.OnSurfaceSecond),
+	).PaddingXY(20, 12).Gap(2).Background(fl.Colors.Surface)
 
-	tabs := tabview.New(
+	// Build both Simple Mode and Advanced Mode views and mount the active one.
+	advancedTabs := tabview.New(
 		[]tabview.Tab{
-			{Label: "Probed (Read-Only)", Content: c.buildProbeTab(fl)},
-			{Label: "Input Settings", Content: c.buildInputSettingsTab(fl)},
+			{Label: "Overview & Probe", Content: c.buildProbeTab(fl)},
+			{Label: "Input & Presets", Content: c.buildInputSettingsTab(fl)},
 			{Label: "Brightness", Content: c.buildBrightnessTab(fl)},
 			{Label: "Color", Content: c.buildColorTab(fl)},
 			{Label: "Clarity & AI", Content: c.buildClarityAndAITab(fl)},
@@ -440,10 +449,27 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 		tabview.PositionOpt(tabview.Top),
 		tabview.PainterOpt(fluent.TabViewPainter{Theme: fl}),
 	)
+	simpleView := c.buildSimpleView(fl)
+
+	var initialContent widget.Widget = advancedTabs
+	if c.cfg.SimpleMode {
+		initialContent = simpleView
+	}
+	mainContentBox := primitives.VBox(
+		primitives.Expanded(initialContent),
+	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
+
+	c.mu.Lock()
+	c.uiTheme = fl
+	c.simpleView = simpleView
+	c.advancedView = advancedTabs
+	c.mainContentBox = mainContentBox
+	c.mu.Unlock()
 
 	rightPane := primitives.VBox(
+		commandBar,
 		detailHeader,
-		primitives.Expanded(tabs),
+		primitives.Expanded(mainContentBox),
 	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
 
 	body := primitives.HBox(
@@ -451,9 +477,32 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 		primitives.Expanded(rightPane),
 	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
 
+	// Classic Windows bottom status bar
+	statusBar := primitives.HBox(
+		primitives.Expanded(
+			primitives.Text("").
+				ContentSignal(c.statusSig).
+				FontSize(11).
+				Color(fl.Colors.OnSurfaceSecond),
+		),
+		primitives.Text("").
+			ContentSignal(c.readOnlyBadgeSig).
+			FontSize(11).
+			Bold().
+			Color(fl.Colors.OnSurfaceSecond),
+		primitives.Text("·").
+			FontSize(11).
+			Color(fl.Colors.OnSurfaceSecond),
+		primitives.Text("").
+			ContentSignal(c.connectionBadgeSig).
+			FontSize(11).
+			Bold().
+			Color(fl.Colors.Accent),
+	).PaddingXY(16, 6).Gap(8).CrossAlign(primitives.CrossAxisCenter).Background(fl.Colors.SurfaceSecondary).BorderStyle(1, fl.Colors.StrokeDefault)
+
 	return primitives.VBox(
-		topBar,
 		primitives.Expanded(body),
+		statusBar,
 	).CrossAlign(primitives.CrossAxisStretch).Background(fl.Colors.Surface)
 }
 
@@ -461,12 +510,36 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 	btnPainter := fluent.ButtonPainter{Theme: fl}
 
 	children := []widget.Widget{
-		primitives.Text("HDMI Inputs").
-			FontSize(14).
+		primitives.VBox(
+			primitives.Text("OLED Control").
+				FontSize(18).
+				Bold().
+				Color(fl.Colors.OnSurface),
+			primitives.Text("LG webOS TV Manager").
+				FontSize(11).
+				Color(fl.Colors.OnSurfaceSecond),
+		).Gap(2),
+		c.divider(fl),
+		primitives.Text("VIEW MODE").
+			FontSize(10).
 			Bold().
-			Color(fl.Colors.OnSurface),
-		primitives.Text("Click to view · Double-click to switch TV.").
-			FontSize(11).
+			Color(fl.Colors.OnSurfaceSecond),
+		radio.NewGroup(
+			radio.Items(
+				radio.ItemDef{Value: "simple", Label: "Simple"},
+				radio.ItemDef{Value: "advanced", Label: "Advanced"},
+			),
+			radio.SelectedSignal(c.uiModeSig),
+			radio.DirectionOpt(radio.Horizontal),
+			radio.GroupPainter(fluent.RadioPainter{Theme: fl}),
+			radio.OnChange(func(val string) {
+				c.setUIMode(val)
+			}),
+		),
+		c.divider(fl),
+		primitives.Text("HDMI INPUTS").
+			FontSize(10).
+			Bold().
 			Color(fl.Colors.OnSurfaceSecond),
 	}
 
@@ -481,17 +554,48 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 		children = append(children, btn)
 	}
 
+	children = append(children,
+		primitives.Text("Click to view · Double-click to switch.").
+			FontSize(10).
+			Color(fl.Colors.OnSurfaceSecond),
+		primitives.Expanded(primitives.HBox()),
+		c.divider(fl),
+		primitives.Text("TOOLS & DATA").
+			FontSize(10).
+			Bold().
+			Color(fl.Colors.OnSurfaceSecond),
+		button.New(
+			button.Text("Import Profile JSON"),
+			button.VariantOpt(button.Outlined),
+			button.PainterOpt(btnPainter),
+			button.OnClick(c.onImportProfile),
+		),
+		button.New(
+			button.Text("Export Profile JSON"),
+			button.VariantOpt(button.Outlined),
+			button.PainterOpt(btnPainter),
+			button.OnClick(c.onExportProfile),
+		),
+		button.New(
+			button.Text("Export Diagnostics JSON"),
+			button.VariantOpt(button.Tonal),
+			button.PainterOpt(btnPainter),
+			button.OnClick(c.onExportDiagnostics),
+		),
+	)
+
 	return primitives.VBox(children...).
-		Width(260).
+		Width(250).
 		CrossAlign(primitives.CrossAxisStretch).
 		Padding(16).
-		Gap(10).
+		Gap(8).
 		Background(fl.Colors.SurfaceSecondary).
 		BorderStyle(1, fl.Colors.StrokeDefault)
 }
 
 func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
 	tfPainter := fluent.TextFieldPainter{Theme: fl}
+	btnPainter := fluent.ButtonPainter{Theme: fl}
 
 	filterBar := primitives.HBox(
 		primitives.Box(
@@ -503,12 +607,20 @@ func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
 					c.applyProbeFilter(query)
 				}),
 			),
-		).Width(360),
-		primitives.Text("").
-			ContentSignal(c.probeSummarySig).
-			FontSize(12).
-			Color(fl.Colors.OnSurfaceSecond),
-	).Gap(12).CrossAlign(primitives.CrossAxisCenter)
+		).Width(330),
+		primitives.Expanded(
+			primitives.Text("").
+				ContentSignal(c.probeSummarySig).
+				FontSize(12).
+				Color(fl.Colors.OnSurfaceSecond),
+		),
+		button.New(
+			button.Text("Export Diagnostics"),
+			button.VariantOpt(button.Outlined),
+			button.PainterOpt(btnPainter),
+			button.OnClick(c.onExportDiagnostics),
+		),
+	).Gap(10).CrossAlign(primitives.CrossAxisCenter)
 
 	headerRow := primitives.HBox(
 		primitives.Box(
@@ -547,7 +659,7 @@ func (c *Controller) buildProbeTab(fl *fluent.Theme) widget.Widget {
 		filterBar,
 		headerRow,
 		primitives.Expanded(scroll),
-	).CrossAlign(primitives.CrossAxisStretch).Padding(16).Gap(8).Background(fl.Colors.Surface)
+	).CrossAlign(primitives.CrossAxisStretch).PaddingXY(20, 14).Gap(8).Background(fl.Colors.Surface)
 }
 
 func (c *Controller) buildInputSettingsTab(fl *fluent.Theme) widget.Widget {
@@ -882,6 +994,7 @@ func (c *Controller) onConnect() {
 
 	c.busySig.Set(true)
 	c.connectBtnTextSig.Set("Connecting...")
+	c.connectionBadgeSig.Set("Connecting...")
 	c.setStatus(fmt.Sprintf("Connecting to %s...", host))
 
 	go func() {
@@ -903,6 +1016,7 @@ func (c *Controller) onConnect() {
 		if err != nil {
 			c.disconnectedSig.Set(true)
 			c.connectBtnTextSig.Set("Connect")
+			c.connectionBadgeSig.Set("Offline")
 			c.setStatus("Connection failed: " + err.Error())
 			return
 		}
@@ -917,6 +1031,7 @@ func (c *Controller) onConnect() {
 
 		c.disconnectedSig.Set(false)
 		c.connectBtnTextSig.Set("Disconnect")
+		c.connectionBadgeSig.Set("Connected")
 		c.setStatus(fmt.Sprintf("Connected to %s — probing all settings (read-only)...", host))
 		c.probeAllFromTV()
 	}()
@@ -926,6 +1041,7 @@ func (c *Controller) onDisconnect() {
 	_ = c.client.Close()
 	c.disconnectedSig.Set(true)
 	c.connectBtnTextSig.Set("Connect")
+	c.connectionBadgeSig.Set("Offline")
 	c.setStatus("Disconnected.")
 }
 
@@ -1384,6 +1500,7 @@ func (c *Controller) onSavePreset() {
 	c.saveConfig()
 	c.presetNamesSig.Set(names)
 	c.presetIdxSig.Set(idx)
+	c.rebuildSimplePresets()
 	c.syncWidgetsFromSignals()
 	c.setStatus(fmt.Sprintf("Saved %s settings for preset %q (Input + Brightness/Color/Clarity/AI).", rangeVal, p.Name))
 }
@@ -1415,6 +1532,7 @@ func (c *Controller) onDeletePreset() {
 	c.presetNamesSig.Set(names)
 	c.presetIdxSig.Set(nextIdx)
 	c.presetNameSig.Set(nextName)
+	c.rebuildSimplePresets()
 	c.syncWidgetsFromSignals()
 	c.setStatus(fmt.Sprintf("Deleted preset %q.", removedName))
 }

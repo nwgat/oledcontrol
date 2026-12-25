@@ -69,14 +69,16 @@ func IsPermissionError(err error) bool {
 
 // Client manages a WebSocket SSAP session to an LG webOS TV.
 type Client struct {
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	conn    *websocket.Conn
-	pending map[string]chan Message
-	nextID  atomic.Uint64
-	closed  chan struct{}
-	host    string
-	key     string
+	mu        sync.Mutex
+	writeMu   sync.Mutex
+	logMu     sync.Mutex
+	conn      *websocket.Conn
+	pending   map[string]chan Message
+	nextID    atomic.Uint64
+	closed    chan struct{}
+	host      string
+	key       string
+	debugLogs []DebugLogEntry
 }
 
 // NewClient creates an unconnected LG webOS Client.
@@ -140,13 +142,25 @@ func (c *Client) Connect(ctx context.Context, host, clientKey string, onPrompt f
 
 	for _, u := range urls {
 		var resp *http.Response
+		start := time.Now()
 		conn, resp, dialErr = dialer.DialContext(ctx, u, nil)
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
 		if dialErr == nil {
+			c.recordLog(DebugLogEntry{
+				Direction:  "connect",
+				URI:        u,
+				DurationMs: time.Since(start).Milliseconds(),
+			})
 			break
 		}
+		c.recordLog(DebugLogEntry{
+			Direction:  "error",
+			URI:        u,
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      dialErr.Error(),
+		})
 	}
 	if conn == nil {
 		return "", fmt.Errorf("connect to LG TV (%s): %w", host, dialErr)
@@ -164,6 +178,11 @@ func (c *Client) Connect(ctx context.Context, host, clientKey string, onPrompt f
 
 	newKey, err := c.register(ctx, clientKey, onPrompt)
 	if err != nil {
+		c.recordLog(DebugLogEntry{
+			Direction: "error",
+			URI:       "register",
+			Error:     err.Error(),
+		})
 		_ = c.Close()
 		return "", err
 	}
@@ -171,6 +190,12 @@ func (c *Client) Connect(ctx context.Context, host, clientKey string, onPrompt f
 	c.mu.Lock()
 	c.key = newKey
 	c.mu.Unlock()
+
+	c.recordLog(DebugLogEntry{
+		Direction: "info",
+		URI:       "register",
+		Payload:   map[string]any{"registered": true, "has_client_key": newKey != ""},
+	})
 
 	return newKey, nil
 }
@@ -228,20 +253,77 @@ func (c *Client) Request(ctx context.Context, uri string, payload any) (json.Raw
 		req["payload"] = payload
 	}
 
+	start := time.Now()
+	c.recordLog(DebugLogEntry{
+		Direction: "request",
+		ID:        id,
+		URI:       uri,
+		Payload:   payload,
+	})
+
 	if err := c.writeJSON(conn, req); err != nil {
+		c.recordLog(DebugLogEntry{
+			Direction:  "error",
+			ID:         id,
+			URI:        uri,
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      err.Error(),
+		})
 		return nil, fmt.Errorf("send %s: %w", uri, err)
 	}
 
 	select {
 	case <-ctx.Done():
+		c.recordLog(DebugLogEntry{
+			Direction:  "error",
+			ID:         id,
+			URI:        uri,
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      ctx.Err().Error(),
+		})
 		return nil, ctx.Err()
 	case <-closed:
-		return nil, errors.New("connection to TV closed")
+		err := errors.New("connection to TV closed")
+		c.recordLog(DebugLogEntry{
+			Direction:  "error",
+			ID:         id,
+			URI:        uri,
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      err.Error(),
+		})
+		return nil, err
 	case msg, ok := <-ch:
 		if !ok {
-			return nil, errors.New("connection to TV closed")
+			err := errors.New("connection to TV closed")
+			c.recordLog(DebugLogEntry{
+				Direction:  "error",
+				ID:         id,
+				URI:        uri,
+				DurationMs: time.Since(start).Milliseconds(),
+				Error:      err.Error(),
+			})
+			return nil, err
 		}
-		return parseResponse(msg)
+		respPayload, err := parseResponse(msg)
+		if err != nil {
+			c.recordLog(DebugLogEntry{
+				Direction:  "error",
+				ID:         id,
+				URI:        uri,
+				DurationMs: time.Since(start).Milliseconds(),
+				Payload:    msg.Payload,
+				Error:      err.Error(),
+			})
+			return nil, err
+		}
+		c.recordLog(DebugLogEntry{
+			Direction:  "response",
+			ID:         id,
+			URI:        uri,
+			DurationMs: time.Since(start).Milliseconds(),
+			Payload:    respPayload,
+		})
+		return respPayload, nil
 	}
 }
 
@@ -255,6 +337,12 @@ func (c *Client) LunaRequest(ctx context.Context, lunaURI string, params map[str
 	if params == nil {
 		params = map[string]any{}
 	}
+
+	c.recordLog(DebugLogEntry{
+		Direction: "luna",
+		URI:       lunaURI,
+		Payload:   params,
+	})
 
 	alertPayload := map[string]any{
 		"message": " ",

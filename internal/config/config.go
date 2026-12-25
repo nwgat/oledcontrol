@@ -83,6 +83,7 @@ type Config struct {
 	TVHost       string            `json:"tv_host"`
 	ClientKeys   map[string]string `json:"client_keys,omitempty"`
 	SelectedHDMI int               `json:"selected_hdmi"`
+	SimpleMode   bool              `json:"simple_mode,omitempty"`
 	Presets      []InputPreset     `json:"presets,omitempty"`
 }
 

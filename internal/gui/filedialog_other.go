@@ -11,11 +11,22 @@ import (
 )
 
 func pickSaveProfilePath(defaultName string) (string, bool, error) {
+	return pickSaveJSONPath("Export LG OLED Settings Profile", defaultName)
+}
+
+func pickOpenProfilePath() (string, bool, error) {
+	return pickOpenJSONPath("Import LG OLED Settings Profile")
+}
+
+func pickSaveJSONPath(title, defaultName string) (string, bool, error) {
 	if defaultName == "" {
-		defaultName = "oledcontrol-profile.json"
+		defaultName = "oledcontrol.json"
+	}
+	if title == "" {
+		title = "Save JSON File"
 	}
 	if runtime.GOOS == "darwin" {
-		out, err := exec.Command("osascript", "-e", `POSIX path of (choose file name with prompt "Export LG OLED C2 Settings Profile" default name "`+defaultName+`")`).Output()
+		out, err := exec.Command("osascript", "-e", `POSIX path of (choose file name with prompt "`+title+`" default name "`+defaultName+`")`).Output()
 		if err == nil {
 			p := strings.TrimSpace(string(out))
 			if p != "" {
@@ -25,7 +36,7 @@ func pickSaveProfilePath(defaultName string) (string, bool, error) {
 		}
 	}
 	if _, err := exec.LookPath("zenity"); err == nil {
-		out, err := exec.Command("zenity", "--file-selection", "--save", "--confirm-overwrite", "--filename="+defaultName, "--file-filter=JSON files (*.json) | *.json").Output()
+		out, err := exec.Command("zenity", "--file-selection", "--save", "--confirm-overwrite", "--title="+title, "--filename="+defaultName, "--file-filter=JSON files (*.json) | *.json").Output()
 		if err == nil {
 			p := strings.TrimSpace(string(out))
 			if p != "" {
@@ -41,9 +52,12 @@ func pickSaveProfilePath(defaultName string) (string, bool, error) {
 	return filepath.Join(home, defaultName), true, nil
 }
 
-func pickOpenProfilePath() (string, bool, error) {
+func pickOpenJSONPath(title string) (string, bool, error) {
+	if title == "" {
+		title = "Open JSON File"
+	}
 	if runtime.GOOS == "darwin" {
-		out, err := exec.Command("osascript", "-e", `POSIX path of (choose file with prompt "Import LG OLED C2 Settings Profile" of type {"json"})`).Output()
+		out, err := exec.Command("osascript", "-e", `POSIX path of (choose file with prompt "`+title+`" of type {"json"})`).Output()
 		if err == nil {
 			p := strings.TrimSpace(string(out))
 			if p != "" {
@@ -53,7 +67,7 @@ func pickOpenProfilePath() (string, bool, error) {
 		}
 	}
 	if _, err := exec.LookPath("zenity"); err == nil {
-		out, err := exec.Command("zenity", "--file-selection", "--file-filter=JSON files (*.json) | *.json").Output()
+		out, err := exec.Command("zenity", "--file-selection", "--title="+title, "--file-filter=JSON files (*.json) | *.json").Output()
 		if err == nil {
 			p := strings.TrimSpace(string(out))
 			if p != "" {
