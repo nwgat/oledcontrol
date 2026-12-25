@@ -2,13 +2,15 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
@@ -95,3 +97,29 @@ jobs:
             dist/oledcontrol-linux-amd64.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
+
+      - name: Prepare nightly metadata
+        if: github.ref == 'refs/heads/main'
+        id: nightly
+        run: |
+          short_sha=$(git rev-parse --short HEAD)
+          build_date=$(date -u +%Y-%m-%d)
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "title=Nightly ($build_date - $short_sha)" >> "$GITHUB_OUTPUT"
+          git tag -f nightly
+          git push origin nightly --force
+
+      - name: Publish Nightly Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: nightly
+          name: ${{ steps.nightly.outputs.title }}
+          prerelease: true
+          make_latest: false
+          body: |
+            Automated nightly build from `main` at commit ${{ github.sha }} (`${{ steps.nightly.outputs.short_sha }}`).
+          files: |
+            dist/oledcontrol-windows-amd64.zip
+            dist/oledcontrol-linux-amd64.zip
+            dist/SHA256SUMS.txt
