@@ -51,11 +51,19 @@ var (
 )
 
 func pickSaveProfilePath(defaultName string) (string, bool, error) {
-	return runWindowsFileDialog(true, "Export LG OLED C2 Settings Profile", defaultName)
+	return pickSaveJSONPath("Export LG OLED Settings Profile", defaultName)
 }
 
 func pickOpenProfilePath() (string, bool, error) {
-	return runWindowsFileDialog(false, "Import LG OLED C2 Settings Profile", "")
+	return pickOpenJSONPath("Import LG OLED Settings Profile")
+}
+
+func pickSaveJSONPath(title, defaultName string) (string, bool, error) {
+	return runWindowsFileDialog(true, title, defaultName)
+}
+
+func pickOpenJSONPath(title string) (string, bool, error) {
+	return runWindowsFileDialog(false, title, "")
 }
 
 func runWindowsFileDialog(save bool, title, defaultName string) (string, bool, error) {
@@ -67,7 +75,7 @@ func runWindowsFileDialog(save bool, title, defaultName string) (string, bool, e
 	}
 
 	// Double-NUL-terminated Win32 filter string.
-	filter := utf16.Encode([]rune("JSON Profile (*.json)\x00*.json\x00All Files (*.*)\x00*.*\x00\x00"))
+	filter := utf16.Encode([]rune("JSON Files (*.json)\x00*.json\x00All Files (*.*)\x00*.*\x00\x00"))
 	titlePtr, _ := syscall.UTF16PtrFromString(title)
 	defExtPtr, _ := syscall.UTF16PtrFromString("json")
 
