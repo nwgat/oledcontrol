@@ -30,9 +30,11 @@ type HDMIProfile struct {
 // Profile is a portable JSON snapshot of LG OLED C2 HDMI input and picture settings.
 type Profile struct {
 	Version      int                   `json:"version"`
+	Name         string                `json:"name,omitempty"`
 	ExportedAt   string                `json:"exported_at"`
 	TVHost       string                `json:"tv_host,omitempty"`
 	SelectedHDMI int                   `json:"selected_hdmi"`
+	TargetModes  []string              `json:"target_modes,omitempty"`
 	HDMIInputs   []HDMIProfile         `json:"hdmi_inputs"`
 	Picture      webos.PictureSettings `json:"picture"`
 }
@@ -79,9 +81,11 @@ func New(tvHost string, selectedHDMI int, inputsByID map[string]webos.ExternalIn
 // Motion, Aspect Ratio, and AI Picture).
 type PictureProfile struct {
 	Version     int                   `json:"version"`
+	Name        string                `json:"name,omitempty"`
 	ExportedAt  string                `json:"exported_at"`
 	TVHost      string                `json:"tv_host,omitempty"`
 	PictureMode string                `json:"picture_mode,omitempty"`
+	TargetModes []string              `json:"target_modes,omitempty"`
 	Picture     webos.PictureSettings `json:"picture"`
 }
 
