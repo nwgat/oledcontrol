@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -13,39 +17,47 @@ jobs:
   release:
     name: Build & Publish Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: "0"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
+      # go.sum currently omits github.com/gogpu/* entries; once committed,
+      # this can be replaced with `go mod verify` to avoid resolving in CI.
       - name: Tidy modules
         run: go mod tidy
 
-      - name: Build Windows (amd64)
-        env:
-          CGO_ENABLED: "0"
-          GOOS: windows
-          GOARCH: amd64
-        run: go build -ldflags="-s -w -H windowsgui" -o dist/oledcontrol-windows-amd64.exe ./cmd/oledcontrol
+      - name: Build all targets
+        run: |
+          mkdir -p dist
+          COMMON_FLAGS="-trimpath -buildvcs=false"
 
-      - name: Build Windows (arm64)
-        env:
-          CGO_ENABLED: "0"
-          GOOS: windows
-          GOARCH: arm64
-        run: go build -ldflags="-s -w -H windowsgui" -o dist/oledcontrol-windows-arm64.exe ./cmd/oledcontrol
+          GOOS=windows GOARCH=amd64 go build $COMMON_FLAGS -ldflags="-s -w -H windowsgui" -o dist/oledcontrol-windows-amd64.exe ./cmd/oledcontrol
+          GOOS=windows GOARCH=arm64 go build $COMMON_FLAGS -ldflags="-s -w -H windowsgui" -o dist/oledcontrol-windows-arm64.exe ./cmd/oledcontrol
+          GOOS=linux   GOARCH=amd64 go build $COMMON_FLAGS -ldflags="-s -w"              -o dist/oledcontrol-linux-amd64 ./cmd/oledcontrol
 
-      - name: Build Linux (amd64)
-        env:
-          CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
-        run: go build -ldflags="-s -w" -o dist/oledcontrol-linux-amd64 ./cmd/oledcontrol
+      - name: Report binary sizes
+        run: |
+          {
+            echo "### Release Binary Sizes"
+            echo ""
+            echo "| Binary | Size | Gzipped |"
+            echo "| --- | ---: | ---: |"
+            for f in dist/*; do
+              name=$(basename "$f")
+              raw=$(numfmt --to=iec-i --suffix=B "$(stat -c%s "$f")")
+              gz=$(numfmt --to=iec-i --suffix=B "$(gzip -c "$f" | wc -c)")
+              echo "| \`$name\` | $raw | $gz |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate checksums
         run: |
@@ -53,15 +65,16 @@ jobs:
           sha256sum * > SHA256SUMS.txt
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oledcontrol-release-binaries
           path: dist/*
+          retention-days: 14
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
