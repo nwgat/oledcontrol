@@ -32,12 +32,25 @@ func TestDiagnosticsRedactsClientKeyAndExportsJSON(t *testing.T) {
 	if len(logs) != 1 {
 		t.Fatalf("expected 1 log entry, got %d", len(logs))
 	}
-	raw, _ := json.Marshal(logs[0].Payload)
+	raw, err := json.Marshal(logs[0].Payload)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
 	s := string(raw)
 	if strings.Contains(s, "super-secret-key") || strings.Contains(s, "another-secret") {
 		t.Fatalf("expected client keys to be redacted, got %s", s)
 	}
-	if !strings.Contains(s, "<redacted>") || !strings.Contains(s, "visible") {
+	var decodedPayload struct {
+		ClientKey string `json:"client-key"`
+		Nested    struct {
+			ClientKey string `json:"clientKey"`
+			Keep      string `json:"keep"`
+		} `json:"nested"`
+	}
+	if err := json.Unmarshal(raw, &decodedPayload); err != nil {
+		t.Fatalf("json.Unmarshal payload: %v", err)
+	}
+	if decodedPayload.ClientKey != "<redacted>" || decodedPayload.Nested.ClientKey != "<redacted>" || decodedPayload.Nested.Keep != "visible" {
 		t.Fatalf("unexpected redacted payload: %s", s)
 	}
 
