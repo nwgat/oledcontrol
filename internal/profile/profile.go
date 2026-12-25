@@ -74,18 +74,33 @@ func New(tvHost string, selectedHDMI int, inputsByID map[string]webos.ExternalIn
 	}
 }
 
-// Save writes p as pretty-printed JSON to path atomically.
-func Save(path string, p Profile) error {
-	if p.Version == 0 {
-		p.Version = CurrentVersion
+// PictureProfile is a portable JSON snapshot of all LG OLED C2 picture
+// settings and their values (Picture Mode, Brightness, Color, Clarity &
+// Motion, Aspect Ratio, and AI Picture).
+type PictureProfile struct {
+	Version     int                   `json:"version"`
+	ExportedAt  string                `json:"exported_at"`
+	TVHost      string                `json:"tv_host,omitempty"`
+	PictureMode string                `json:"picture_mode,omitempty"`
+	Picture     webos.PictureSettings `json:"picture"`
+}
+
+// NewPictureProfile creates a PictureProfile stamped with CurrentVersion and the current UTC time.
+func NewPictureProfile(tvHost string, pic webos.PictureSettings) PictureProfile {
+	return PictureProfile{
+		Version:     CurrentVersion,
+		ExportedAt:  time.Now().UTC().Format(time.RFC3339),
+		TVHost:      strings.TrimSpace(tvHost),
+		PictureMode: pic.PictureMode,
+		Picture:     pic,
 	}
-	if p.ExportedAt == "" {
-		p.ExportedAt = time.Now().UTC().Format(time.RFC3339)
-	}
+}
+
+func writeJSONAtomic(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(p, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -95,6 +110,31 @@ func Save(path string, p Profile) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Save writes p as pretty-printed JSON to path atomically.
+func Save(path string, p Profile) error {
+	if p.Version == 0 {
+		p.Version = CurrentVersion
+	}
+	if p.ExportedAt == "" {
+		p.ExportedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return writeJSONAtomic(path, p)
+}
+
+// SavePicture writes a PictureProfile as pretty-printed JSON to path atomically.
+func SavePicture(path string, p PictureProfile) error {
+	if p.Version == 0 {
+		p.Version = CurrentVersion
+	}
+	if p.ExportedAt == "" {
+		p.ExportedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if p.PictureMode == "" {
+		p.PictureMode = p.Picture.PictureMode
+	}
+	return writeJSONAtomic(path, p)
 }
 
 // Load reads and validates a Profile from path.
@@ -116,6 +156,30 @@ func Load(path string) (Profile, error) {
 	}
 	if p.SelectedHDMI < 1 || p.SelectedHDMI > 4 {
 		p.SelectedHDMI = 1
+	}
+	return p, nil
+}
+
+// LoadPicture reads and validates a PictureProfile from path. Full Profile JSON
+// files exported by Save are also accepted since they share the same version
+// and picture fields.
+func LoadPicture(path string) (PictureProfile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return PictureProfile{}, err
+	}
+
+	p := PictureProfile{
+		Picture: webos.DefaultPictureSettings(),
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return PictureProfile{}, fmt.Errorf("parse picture settings JSON: %w", err)
+	}
+	if p.Version < 1 || p.Version > CurrentVersion {
+		return PictureProfile{}, fmt.Errorf("unsupported picture settings version %d", p.Version)
+	}
+	if p.PictureMode == "" {
+		p.PictureMode = p.Picture.PictureMode
 	}
 	return p, nil
 }
