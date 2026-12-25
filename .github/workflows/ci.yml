@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -14,18 +18,16 @@ jobs:
   test:
     name: Format, Vet & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: Tidy modules
-        run: go mod tidy
 
       - name: Check formatting
         run: |
@@ -36,54 +38,66 @@ jobs:
             exit 1
           fi
 
+      # go.sum currently omits github.com/gogpu/* entries; once committed,
+      # this can be replaced with `go mod verify` to avoid resolving in CI.
+      - name: Tidy modules
+        run: go mod tidy
+
       - name: Vet
         run: go vet ./...
 
       - name: Test
-        run: go test -v -race ./internal/config/... ./internal/webos/... ./internal/profile/...
+        run: go test -race ./internal/config/... ./internal/webos/... ./internal/profile/...
 
   build:
-    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    name: Build Binaries
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: windows
-            goarch: amd64
-            ldflags: "-s -w -H windowsgui"
-            output: oledcontrol-windows-amd64.exe
-          - goos: windows
-            goarch: arm64
-            ldflags: "-s -w -H windowsgui"
-            output: oledcontrol-windows-arm64.exe
-          - goos: linux
-            goarch: amd64
-            ldflags: "-s -w"
-            output: oledcontrol-linux-amd64
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: "0"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
+      # go.sum currently omits github.com/gogpu/* entries; once committed,
+      # this can be replaced with `go mod verify` to avoid resolving in CI.
       - name: Tidy modules
         run: go mod tidy
 
-      - name: Build
-        env:
-          CGO_ENABLED: "0"
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: go build -ldflags="${{ matrix.ldflags }}" -o "${{ matrix.output }}" ./cmd/oledcontrol
+      - name: Build all targets
+        run: |
+          mkdir -p dist
+          COMMON_FLAGS="-trimpath -buildvcs=false"
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          GOOS=windows GOARCH=amd64 go build $COMMON_FLAGS -ldflags="-s -w -H windowsgui" -o dist/oledcontrol-windows-amd64.exe ./cmd/oledcontrol
+          GOOS=windows GOARCH=arm64 go build $COMMON_FLAGS -ldflags="-s -w -H windowsgui" -o dist/oledcontrol-windows-arm64.exe ./cmd/oledcontrol
+          GOOS=linux   GOARCH=amd64 go build $COMMON_FLAGS -ldflags="-s -w"              -o dist/oledcontrol-linux-amd64 ./cmd/oledcontrol
+
+      - name: Report binary sizes
+        run: |
+          {
+            echo "### Binary Sizes"
+            echo ""
+            echo "| Binary | Size | Gzipped |"
+            echo "| --- | ---: | ---: |"
+            for f in dist/*; do
+              name=$(basename "$f")
+              raw=$(numfmt --to=iec-i --suffix=B "$(stat -c%s "$f")")
+              gz=$(numfmt --to=iec-i --suffix=B "$(gzip -c "$f" | wc -c)")
+              echo "| \`$name\` | $raw | $gz |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: oledcontrol-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ matrix.output }}
+          name: oledcontrol-binaries
+          path: dist/*
+          retention-days: 7
           if-no-files-found: error
