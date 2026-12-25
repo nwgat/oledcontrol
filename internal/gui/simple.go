@@ -327,34 +327,49 @@ func (c *Controller) rebuildSimplePresets() {
 }
 
 func (c *Controller) setUIMode(mode string) {
-	simple := strings.EqualFold(mode, "simple")
-	if simple {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "simple":
 		mode = "simple"
-	} else {
+	case "advanced":
 		mode = "advanced"
+	default:
+		mode = "wizard"
 	}
 
 	c.mu.Lock()
-	c.cfg.SimpleMode = simple
+	c.cfg.SimpleMode = mode == "simple"
 	host := c.mainContentBox
+	wizardView := c.wizardView
 	simpleView := c.simpleView
 	advancedView := c.advancedView
 	c.mu.Unlock()
 
 	c.uiModeSig.Set(mode)
-	if simple {
+	switch mode {
+	case "wizard":
+		c.modeSubtitleSig.Set("Profile Wizard · Pick Modes → Advanced Settings → Export JSON")
+	case "simple":
 		c.modeSubtitleSig.Set("Simple Mode · Quick JSON Presets")
-	} else {
+	default:
 		c.modeSubtitleSig.Set("Advanced Mode · Full TV Controls & Probe")
 	}
 
-	if host != nil && simpleView != nil && advancedView != nil {
+	if host != nil {
 		host.ClearChildren()
-		if simple {
-			c.rebuildSimplePresets()
-			host.AddChild(primitives.Expanded(simpleView))
-		} else {
-			host.AddChild(primitives.Expanded(advancedView))
+		switch mode {
+		case "wizard":
+			if wizardView != nil {
+				host.AddChild(primitives.Expanded(wizardView))
+			}
+		case "simple":
+			if simpleView != nil {
+				c.rebuildSimplePresets()
+				host.AddChild(primitives.Expanded(simpleView))
+			}
+		default:
+			if advancedView != nil {
+				host.AddChild(primitives.Expanded(advancedView))
+			}
 		}
 		host.SetNeedsRedraw(true)
 	}

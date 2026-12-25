@@ -146,3 +146,32 @@ func TestLoadPictureDefaultsAndVersionValidation(t *testing.T) {
 		t.Errorf("expected error for unsupported version, got nil")
 	}
 }
+
+func TestProfileTargetModesAndNameRoundTrip(t *testing.T) {
+	pic := webos.DefaultPictureSettings()
+	pic.Backlight = 80
+	pic.Color = 52
+
+	p := New("192.168.1.25", 1, nil, nil, pic)
+	p.Name = "Gaming HDR"
+	p.TargetModes = []string{"game", "hdrGame", "dolbyHdrGame"}
+
+	path := filepath.Join(t.TempDir(), "gaming-hdr.json")
+	if err := Save(path, p); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.Name != "Gaming HDR" {
+		t.Errorf("Name = %q, want Gaming HDR", loaded.Name)
+	}
+	if len(loaded.TargetModes) != 3 || loaded.TargetModes[0] != "game" || loaded.TargetModes[1] != "hdrGame" || loaded.TargetModes[2] != "dolbyHdrGame" {
+		t.Errorf("TargetModes = %v, want [game hdrGame dolbyHdrGame]", loaded.TargetModes)
+	}
+	if loaded.Picture.Backlight != 80 || loaded.Picture.Color != 52 {
+		t.Errorf("unexpected picture settings: %+v", loaded.Picture)
+	}
+}

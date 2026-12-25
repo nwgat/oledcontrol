@@ -110,12 +110,17 @@ type Controller struct {
 	connectionBadgeSig state.Signal[string]
 	readOnlyBadgeSig   state.Signal[string]
 
-	// Main layout containers for Simple / Advanced mode switching
-	uiTheme          *fluent.Theme
-	mainContentBox   *primitives.BoxWidget
-	simpleView       widget.Widget
-	advancedView     widget.Widget
-	simplePresetsBox *primitives.BoxWidget
+	// Main layout containers for Wizard / Simple / Advanced mode switching
+	uiTheme            *fluent.Theme
+	mainContentBox     *primitives.BoxWidget
+	wizardView         widget.Widget
+	wizardHost         *primitives.BoxWidget
+	wizardStepViews    [3]widget.Widget
+	wizardStepSig      state.Signal[int]
+	wizardStepLabelSig state.Signal[string]
+	simpleView         widget.Widget
+	advancedView       widget.Widget
+	simplePresetsBox   *primitives.BoxWidget
 
 	// Selected HDMI & sidebar labels
 	selectedPortSig state.Signal[int]
@@ -195,8 +200,8 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		initialPresetIdx = 0
 		initialPresetName = cfg.Presets[0].Name
 	}
-	initialMode := "advanced"
-	initialModeSubtitle := "Advanced Mode · Full TV Controls & Probe"
+	initialMode := "wizard"
+	initialModeSubtitle := "Profile Wizard · Pick Modes → Advanced Settings → Export JSON"
 	if cfg.SimpleMode {
 		initialMode = "simple"
 		initialModeSubtitle = "Simple Mode · Quick JSON Presets"
@@ -221,6 +226,8 @@ func newController(cfg config.Config, cfgPath string, gogpuApp *gogpu.App) *Cont
 		modeSubtitleSig:    state.NewSignal(initialModeSubtitle),
 		connectionBadgeSig: state.NewSignal("Offline"),
 		readOnlyBadgeSig:   state.NewSignal("Read-Only"),
+		wizardStepSig:      state.NewSignal(1),
+		wizardStepLabelSig: state.NewSignal("Step 1 of 3 · Pick Modes"),
 		selectedPortSig:    state.NewSignal(port),
 		portTitleSig:       state.NewSignal(fmt.Sprintf("HDMI %d", port)),
 		probeFilterSig:     state.NewSignal(""),
@@ -437,7 +444,7 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 			Color(fl.Colors.OnSurfaceSecond),
 	).PaddingXY(20, 12).Gap(2).Background(fl.Colors.Surface)
 
-	// Build both Simple Mode and Advanced Mode views and mount the active one.
+	// Build Wizard, Simple Mode, and Advanced Mode views and mount the active one.
 	advancedTabs := tabview.New(
 		[]tabview.Tab{
 			{Label: "Overview & Probe", Content: c.buildProbeTab(fl)},
@@ -450,8 +457,9 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 		tabview.PainterOpt(fluent.TabViewPainter{Theme: fl}),
 	)
 	simpleView := c.buildSimpleView(fl)
+	wizardView := c.buildWizardView(fl)
 
-	var initialContent widget.Widget = advancedTabs
+	var initialContent widget.Widget = wizardView
 	if c.cfg.SimpleMode {
 		initialContent = simpleView
 	}
@@ -461,6 +469,7 @@ func (c *Controller) buildRoot(fl *fluent.Theme) widget.Widget {
 
 	c.mu.Lock()
 	c.uiTheme = fl
+	c.wizardView = wizardView
 	c.simpleView = simpleView
 	c.advancedView = advancedTabs
 	c.mainContentBox = mainContentBox
@@ -526,11 +535,12 @@ func (c *Controller) buildHDMISidebar(fl *fluent.Theme) widget.Widget {
 			Color(fl.Colors.OnSurfaceSecond),
 		radio.NewGroup(
 			radio.Items(
-				radio.ItemDef{Value: "simple", Label: "Simple"},
-				radio.ItemDef{Value: "advanced", Label: "Advanced"},
+				radio.ItemDef{Value: "wizard", Label: "Wizard (Profile Builder)"},
+				radio.ItemDef{Value: "simple", Label: "Simple (Quick Presets)"},
+				radio.ItemDef{Value: "advanced", Label: "Advanced (Full TV Controls)"},
 			),
 			radio.SelectedSignal(c.uiModeSig),
-			radio.DirectionOpt(radio.Horizontal),
+			radio.DirectionOpt(radio.Vertical),
 			radio.GroupPainter(fluent.RadioPainter{Theme: fl}),
 			radio.OnChange(func(val string) {
 				c.setUIMode(val)
@@ -1649,8 +1659,15 @@ func (c *Controller) onApplyPreset() {
 }
 
 func (c *Controller) onExportProfile() {
+	name := strings.TrimSpace(c.presetNameSig.Get())
+	defaultName := "oledcontrol-profile.json"
+	if name != "" {
+		defaultName = config.PresetFileName(name)
+	}
+	targetModes := c.selectedTargetModes()
+
 	go func() {
-		path, ok, err := pickSaveProfilePath("oledcontrol-profile.json")
+		path, ok, err := pickSaveProfilePath(defaultName)
 		if err != nil {
 			c.setStatus("Export dialog failed: " + err.Error())
 			return
@@ -1659,46 +1676,7 @@ func (c *Controller) onExportProfile() {
 			return
 		}
 
-		// Capture the currently edited HDMI port into the snapshot before exporting.
-		port := c.selectedPort()
-		id := fmt.Sprintf("HDMI_%d", port)
-		idx := c.iconIdxSig.Get()
-		iconID := ""
-		if idx >= 0 && idx < len(webos.InputIconPresets) {
-			iconID = webos.InputIconPresets[idx].ID
-		}
-
-		c.mu.Lock()
-		inputsCopy := make(map[string]webos.ExternalInput, len(c.inputsByID)+1)
-		for k, v := range c.inputsByID {
-			inputsCopy[k] = v
-		}
-		curExt := inputsCopy[id]
-		curExt.ID = id
-		curExt.Port = port
-		if lbl := strings.TrimSpace(c.labelSig.Get()); lbl != "" {
-			curExt.Label = lbl
-		}
-		if iconID != "" {
-			curExt.Icon = iconID + ".png"
-		}
-		inputsCopy[id] = curExt
-
-		hdmiCopy := make(map[int]webos.HDMIInputSettings, len(c.hdmiSettings)+1)
-		for k, v := range c.hdmiSettings {
-			hdmiCopy[k] = v
-		}
-		hdmiCopy[port] = webos.HDMIInputSettings{
-			Port:                port,
-			UHDDeepColor:        c.deepColorSig.Get(),
-			HDMIPCMode:          c.pcModeSig.Get(),
-			GameOptimizer:       c.gameOptimizerSig.Get(),
-			InstantGameResponse: c.instantGameRespSig.Get(),
-			FreeSyncOLED:        c.freeSyncSig.Get(),
-		}
-		c.mu.Unlock()
-
-		p := profile.New(c.hostSig.Get(), port, inputsCopy, hdmiCopy, c.pic.snapshot())
+		p := c.buildCurrentProfile(name, targetModes)
 		if err := profile.Save(path, p); err != nil {
 			c.setStatus("Failed to export profile: " + err.Error())
 			return
@@ -1766,6 +1744,21 @@ func (c *Controller) onImportProfile() {
 				label += " [Active]"
 			}
 			c.hdmiLabels[port-1].Set(label)
+		}
+
+		if p.Name != "" {
+			c.presetNameSig.Set(p.Name)
+		}
+		if len(p.TargetModes) > 0 {
+			selected := make(map[string]bool, len(p.TargetModes))
+			for _, m := range p.TargetModes {
+				selected[strings.ToLower(strings.TrimSpace(m))] = true
+			}
+			for _, m := range presetTargetModes {
+				if sig, ok := c.presetModeSigs[m.Value]; ok {
+					sig.Set(selected[strings.ToLower(m.Value)])
+				}
+			}
 		}
 
 		c.pic.applyFrom(p.Picture)
