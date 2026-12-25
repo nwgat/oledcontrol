@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -47,5 +48,101 @@ func TestProfileSaveAndLoadRoundTrip(t *testing.T) {
 	}
 	if loaded.Picture.PictureMode != "hdrGame" || loaded.Picture.Backlight != 95 {
 		t.Errorf("unexpected picture profile: %+v", loaded.Picture)
+	}
+}
+
+func TestPictureProfileSaveAndLoadRoundTrip(t *testing.T) {
+	pic := webos.DefaultPictureSettings()
+	pic.PictureMode = "filmMaker"
+	pic.Backlight = 65
+	pic.Contrast = 90
+	pic.Brightness = 48
+	pic.Color = 55
+	pic.Tint = -3
+	pic.ColorTemperature = -15
+	pic.WhiteBalanceColorTemperature = "warm2"
+	pic.Sharpness = 10
+	pic.RealCinema = true
+	pic.TruMotionMode = "cinemaClear"
+	pic.TruMotionJudder = 2
+	pic.TruMotionBlur = 4
+	pic.AspectRatio = "just_scan"
+	pic.JustScan = "on"
+	pic.AIPicture = true
+
+	p := NewPictureProfile("192.168.1.50", pic)
+	path := filepath.Join(t.TempDir(), "oled-picture-settings.json")
+
+	if err := SavePicture(path, p); err != nil {
+		t.Fatalf("SavePicture: %v", err)
+	}
+
+	loaded, err := LoadPicture(path)
+	if err != nil {
+		t.Fatalf("LoadPicture: %v", err)
+	}
+	if loaded.Version != CurrentVersion {
+		t.Errorf("Version = %d, want %d", loaded.Version, CurrentVersion)
+	}
+	if loaded.TVHost != "192.168.1.50" {
+		t.Errorf("TVHost = %q, want 192.168.1.50", loaded.TVHost)
+	}
+	if loaded.PictureMode != "filmMaker" {
+		t.Errorf("PictureMode = %q, want filmMaker", loaded.PictureMode)
+	}
+	if loaded.Picture != pic {
+		t.Errorf("Picture mismatch:\ngot:  %+v\nwant: %+v", loaded.Picture, pic)
+	}
+}
+
+func TestLoadPictureFromFullProfile(t *testing.T) {
+	pic := webos.DefaultPictureSettings()
+	pic.PictureMode = "hdrCinema"
+	pic.Backlight = 100
+	pic.HDRDynamicToneMapping = "on"
+
+	full := New("192.168.1.10", 1, nil, nil, pic)
+	path := filepath.Join(t.TempDir(), "full-profile.json")
+	if err := Save(path, full); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	loaded, err := LoadPicture(path)
+	if err != nil {
+		t.Fatalf("LoadPicture: %v", err)
+	}
+	if loaded.PictureMode != "hdrCinema" || loaded.Picture.Backlight != 100 || loaded.Picture.HDRDynamicToneMapping != "on" {
+		t.Errorf("unexpected picture loaded from full profile: %+v", loaded)
+	}
+}
+
+func TestLoadPictureDefaultsAndVersionValidation(t *testing.T) {
+	dir := t.TempDir()
+
+	partialPath := filepath.Join(dir, "partial.json")
+	if err := os.WriteFile(partialPath, []byte(`{"version": 1, "picture": {"Backlight": 42}}`), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	loaded, err := LoadPicture(partialPath)
+	if err != nil {
+		t.Fatalf("LoadPicture partial: %v", err)
+	}
+	defaults := webos.DefaultPictureSettings()
+	if loaded.Picture.Backlight != 42 {
+		t.Errorf("Backlight = %d, want 42", loaded.Picture.Backlight)
+	}
+	if loaded.Picture.Contrast != defaults.Contrast {
+		t.Errorf("Contrast = %d, want default %d", loaded.Picture.Contrast, defaults.Contrast)
+	}
+	if loaded.PictureMode != defaults.PictureMode {
+		t.Errorf("PictureMode = %q, want default %q", loaded.PictureMode, defaults.PictureMode)
+	}
+
+	badPath := filepath.Join(dir, "bad-version.json")
+	if err := os.WriteFile(badPath, []byte(`{"version": 99, "picture": {}}`), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := LoadPicture(badPath); err == nil {
+		t.Errorf("expected error for unsupported version, got nil")
 	}
 }

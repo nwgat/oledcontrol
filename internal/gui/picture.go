@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/gogpu/ui/theme/fluent"
 	"github.com/gogpu/ui/widget"
 
+	"github.com/nwgat/oledcontrol/internal/profile"
 	"github.com/nwgat/oledcontrol/internal/webos"
 )
 
@@ -208,6 +210,20 @@ func (c *Controller) buildPictureModeCard(fl *fluent.Theme) widget.Widget {
 				button.OnClick(c.onApplyPictureMode),
 			),
 		).Gap(12).CrossAlign(primitives.CrossAxisCenter),
+		primitives.HBox(
+			button.New(
+				button.Text("Export Picture JSON"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onExportPictureSettings),
+			),
+			button.New(
+				button.Text("Import Picture JSON"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onImportPictureSettings),
+			),
+		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
 }
 
@@ -390,6 +406,20 @@ func (c *Controller) buildClarityAndAITab(fl *fluent.Theme) widget.Widget {
 				button.PainterOpt(btnPainter),
 				button.DisabledFn(c.isWriteLocked),
 				button.OnClick(c.onApplyAllPicture),
+			),
+		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
+		primitives.HBox(
+			button.New(
+				button.Text("Export Picture JSON"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onExportPictureSettings),
+			),
+			button.New(
+				button.Text("Import Picture JSON"),
+				button.VariantOpt(button.Outlined),
+				button.PainterOpt(btnPainter),
+				button.OnClick(c.onImportPictureSettings),
 			),
 		).Gap(10).CrossAlign(primitives.CrossAxisCenter),
 	)
@@ -595,5 +625,62 @@ func (c *Controller) onApplyAllPicture() {
 			return
 		}
 		c.setStatus("Applied all Picture Mode & Advanced settings.")
+	}()
+}
+
+func (c *Controller) onExportPictureSettings() {
+	go func() {
+		path, ok, err := pickSaveProfilePath("oledcontrol-picture-settings.json")
+		if err != nil {
+			c.setStatus("Export picture settings dialog failed: " + err.Error())
+			return
+		}
+		if !ok || path == "" {
+			return
+		}
+
+		p := profile.NewPictureProfile(c.hostSig.Get(), c.pic.snapshot())
+		if err := profile.SavePicture(path, p); err != nil {
+			c.setStatus("Failed to export picture settings: " + err.Error())
+			return
+		}
+		c.setStatus(fmt.Sprintf("Exported all picture settings to %s.", filepath.Base(path)))
+	}()
+}
+
+func (c *Controller) onImportPictureSettings() {
+	go func() {
+		path, ok, err := pickOpenProfilePath()
+		if err != nil {
+			c.setStatus("Import picture settings dialog failed: " + err.Error())
+			return
+		}
+		if !ok || path == "" {
+			return
+		}
+
+		p, err := profile.LoadPicture(path)
+		if err != nil {
+			c.setStatus("Failed to import picture settings: " + err.Error())
+			return
+		}
+
+		c.pic.applyFrom(p.Picture)
+		c.syncWidgetsFromSignals()
+
+		if c.isWriteLocked() {
+			c.setStatus(fmt.Sprintf("Imported picture settings from %s into UI (Read-Only — uncheck Read-Only and click Apply to write to TV).", filepath.Base(path)))
+			return
+		}
+
+		c.setStatus(fmt.Sprintf("Applying imported picture settings from %s to TV...", filepath.Base(path)))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := c.client.SetAllPictureSettings(ctx, p.Picture); err != nil {
+			c.setStatus(fmt.Sprintf("Imported into UI, but failed to apply picture settings: %v", err))
+			return
+		}
+		c.setStatus(fmt.Sprintf("Imported and applied picture settings from %s to TV.", filepath.Base(path)))
+		c.probeAllFromTV()
 	}()
 }
